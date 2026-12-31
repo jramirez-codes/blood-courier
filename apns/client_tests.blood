@@ -167,6 +167,17 @@ test "GOAWAY in a batch: the rest goes over a new connection, each one once" {
     }
 }
 
+test "more GOAWAYs than dry connections allowed: answers in between keep the batch going" {
+    provide { tls.Disabled } {
+        provide { Local } {
+            let report = simple(Plan { max_streams: 2, drain_after: [2, 2, 2, 2, 2] }, 10)?
+            assert report.results[0].len() == 10 && all_sent(report.results[0])
+            for i in 0..10 { assert processed(report.saw, device(i)) == 1 }
+            assert report.saw.conns == 5
+        }
+    }
+}
+
 test "what was open when the connection closed is not sent again" {
     provide { tls.Disabled } {
         provide { Local } {
@@ -337,6 +348,32 @@ test "two sends use one connection" {
             let report = talk(Plan {}, Timing {}, rounds, tls.TrustStore.new())?
             assert all_sent(report.results[0]) && all_sent(report.results[1])
             assert report.saw.conns == 1 && report.saw.seen.len() == 4
+        }
+    }
+}
+
+test "a connection that went silent is not used again" {
+    provide { tls.Disabled } {
+        provide { Local } {
+            // An empty SETTINGS frame. Then the first connection says nothing more, and the second answers 200.
+            let settings: Vec<u8> = [0, 0, 0, 4, 0, 0, 0, 0, 0]
+            let rounds: Vec<Round> = [Round { devices: devices(1) }, Round { devices: [device(1)] }]
+            let timing = Timing { answer_ms: 200 }
+            let (results, _, connections) = talk_raw_rounds(settings, raw_answer(b"\x88"), 1, timing, rounds)?
+            assert outcomes(results[0]) == [.Unconfirmed { why: .Timeout }]
+            assert all_sent(results[1]) && results[1].len() == 1
+            assert connections == 2
+        }
+    }
+}
+
+test "a connection that was idle too long is replaced" {
+    provide { tls.Disabled } {
+        provide { Local } {
+            let rounds: Vec<Round> = [Round { devices: devices(1) }, Round { devices: devices(1), pause_ms: 200 }]
+            let report = talk(Plan {}, Timing { idle_ms: 50 }, rounds, tls.TrustStore.new())?
+            assert all_sent(report.results[0]) && all_sent(report.results[1])
+            assert report.saw.conns == 2 && report.saw.seen.len() == 2
         }
     }
 }
