@@ -26,8 +26,10 @@ for block in "$work"/*.blood; do
     project=${block%.blood}
     mkdir -p "$project/app"
     cp -R courier wire apns fcm awslc "$project"
+    mkdir "$project/dev"
+    cp -R dev/fake "$project/dev"
     cp package.lock "$project"
-    sed 's/^\( *members:\).*/\1 ["courier", "wire", "apns", "fcm", "awslc", "app"]/' workspace.blood >"$project/workspace.blood"
+    sed 's|^\( *members:\).*|\1 ["courier", "wire", "apns", "fcm", "awslc", "dev/fake", "app"]|' workspace.blood >"$project/workspace.blood"
     # The package is named after the first segment of the block's namespace.
     name=$(sed -n 's/^namespace \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$block" | sed -n 1p)
     [ -n "$name" ] || { echo "dev/readme: a program in README.md has no namespace" >&2; exit 1; }
