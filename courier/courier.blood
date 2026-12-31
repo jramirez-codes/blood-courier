@@ -1,8 +1,0 @@
-namespace courier
-
-/// The most bytes Apple accepts in the payload of an ordinary notification.
-pub const APNS_MAX_PAYLOAD: u64 = 4096
-
-test "the payload limit is Apple's" {
-    assert APNS_MAX_PAYLOAD == 4096
-}

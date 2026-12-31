@@ -1,0 +1,174 @@
+namespace courier.apns
+
+/// Why Apple refused, or asks to wait: the `reason` in its answer.
+@derive(Eq, Show)
+pub enum Reason {
+    BadCollapseId
+    BadDeviceToken
+    BadExpirationDate
+    BadMessageId
+    BadPriority
+    BadTopic
+    DeviceTokenNotForTopic
+    DuplicateHeaders
+    IdleTimeout
+    InvalidPushType
+    MissingDeviceToken
+    MissingTopic
+    PayloadEmpty
+    TopicDisallowed
+    BadCertificate
+    BadCertificateEnvironment
+    ExpiredProviderToken
+    Forbidden
+    InvalidProviderToken
+    MissingProviderToken
+    UnrelatedKeyIdInToken
+    BadEnvironmentKeyIdInToken
+    BadPath
+    MethodNotAllowed
+    ExpiredToken
+    Unregistered
+    PayloadTooLarge
+    TooManyProviderTokenUpdates
+    TooManyRequests
+    InternalServerError
+    ServiceUnavailable
+    Shutdown
+    /// A reason this version doesn't know: at most 64 characters, ASCII letters and digits only.
+    Other { name: str }
+    /// The answer gave no reason that can be read.
+    Unreadable
+}
+
+/// Why it is worth trying again later.
+@derive(Eq, Show)
+pub enum Later {
+    /// Apple answered with 429 or 5xx, or with the reason `IdleTimeout`: it closed a connection that was idle too long.
+    /// After a 5xx, an error in Apple's server, delivery is not expected, but Apple doesn't rule it out: sending again could show the
+    /// notification twice. Apple's advice for a 5xx is to wait 15 minutes, and longer each time.
+    Answered { status: u16, reason: Reason }
+    /// There was no connection, so it was not sent. `detail` says what failed.
+    NoConnection { detail: str }
+    /// The time was up, or the connection kept closing, before it was sent.
+    NotSent
+}
+
+/// Why it is not known whether the notification was delivered.
+@derive(Copy, Eq, Show)
+pub enum Doubt {
+    /// The connection was lost before Apple answered.
+    ConnectionLost
+    /// Apple did not answer in time.
+    Timeout
+    /// Apple's server gave up on this request without an answer.
+    Reset
+    /// The answer can't be understood.
+    BrokenAnswer
+}
+
+/// What happened to a notification for one device.
+@derive(Eq, Show)
+pub enum Outcome {
+    /// Apple accepted it. That doesn't say that the device got it.
+    Sent
+    /// The app is gone from the device, or the token was replaced: delete the token, unless the device registered it again after
+    /// `since_ms` (milliseconds since 1970, from Apple).
+    DeviceGone { since_ms: Option<u64> }
+    /// Trying again later can work: after `after_s` seconds, if Apple said so. It was not delivered, except that this is not certain
+    /// after a 5xx: see `Later.Answered`.
+    TryLater { why: Later, after_s: Option<u64> }
+    /// Apple refused it, and will refuse it again.
+    Refused { status: u16, reason: Reason }
+    /// It was never sent: this device token can't be one.
+    NotAToken
+    /// It was sent, and there was no answer to understand: it may have been delivered. Sending it again can show it twice.
+    Unconfirmed { why: Doubt }
+}
+
+/// The reason with this name in Apple's answers.
+pub fn Reason.from_name(name: str) -> Reason {
+    match name {
+        "BadCollapseId" => .BadCollapseId,
+        "BadDeviceToken" => .BadDeviceToken,
+        "BadExpirationDate" => .BadExpirationDate,
+        "BadMessageId" => .BadMessageId,
+        "BadPriority" => .BadPriority,
+        "BadTopic" => .BadTopic,
+        "DeviceTokenNotForTopic" => .DeviceTokenNotForTopic,
+        "DuplicateHeaders" => .DuplicateHeaders,
+        "IdleTimeout" => .IdleTimeout,
+        "InvalidPushType" => .InvalidPushType,
+        "MissingDeviceToken" => .MissingDeviceToken,
+        "MissingTopic" => .MissingTopic,
+        "PayloadEmpty" => .PayloadEmpty,
+        "TopicDisallowed" => .TopicDisallowed,
+        "BadCertificate" => .BadCertificate,
+        "BadCertificateEnvironment" => .BadCertificateEnvironment,
+        "ExpiredProviderToken" => .ExpiredProviderToken,
+        "Forbidden" => .Forbidden,
+        "InvalidProviderToken" => .InvalidProviderToken,
+        "MissingProviderToken" => .MissingProviderToken,
+        "UnrelatedKeyIdInToken" => .UnrelatedKeyIdInToken,
+        "BadEnvironmentKeyIdInToken" => .BadEnvironmentKeyIdInToken,
+        "BadPath" => .BadPath,
+        "MethodNotAllowed" => .MethodNotAllowed,
+        "ExpiredToken" => .ExpiredToken,
+        "Unregistered" => .Unregistered,
+        "PayloadTooLarge" => .PayloadTooLarge,
+        "TooManyProviderTokenUpdates" => .TooManyProviderTokenUpdates,
+        "TooManyRequests" => .TooManyRequests,
+        "InternalServerError" => .InternalServerError,
+        "ServiceUnavailable" => .ServiceUnavailable,
+        "Shutdown" => .Shutdown,
+        _ => unknown_reason(name),
+    }
+}
+
+/// Reads Apple's answer. `body` is untrusted, and may be cut off. `after_s` is the Retry-After header in seconds.
+pub fn read_answer(status: u16, body: [u8], after_s: Option<u64>) -> Outcome {
+    if status == 200 { return .Sent }
+    if status < 300 || status > 599 { return .Unconfirmed(.BrokenAnswer) }
+    let said = try { read_body(body)? } catch { std.json.Bad { .. } => unreadable_body() }
+    if status == 410 { return .DeviceGone { since_ms: said.since_ms } }
+    if status == 429 || status >= 500 || said.reason is .IdleTimeout { return .TryLater { why: .Answered { status, reason: said.reason.clone() }, after_s } }
+    .Refused { status, reason: said.reason.clone() }
+}
+
+/// The most bytes of an answer that are read. Apple's are far shorter.
+priv const MAX_ANSWER: u64 = 4096
+/// The most characters kept of a reason that isn't known.
+priv const MAX_REASON_NAME: u64 = 64
+
+priv struct AnswerBody {
+    reason: Reason
+    since_ms: Option<u64>
+}
+
+priv fn unreadable_body() -> AnswerBody { AnswerBody { reason: .Unreadable, since_ms: .None } }
+
+priv fn read_body(body: [u8]) -> AnswerBody fails { std.json.Bad } {
+    if body.len() > MAX_ANSWER || after_value(body)? < body.len() { return unreadable_body() }
+    let object = std.json.Cursor.new(body)
+    if !(object.kind()? is .Object) { return unreadable_body() }
+    // A field of the wrong type says nothing, and the other one still counts.
+    let name = try { object.opt_str("reason")? } catch { std.json.Bad { .. } => .None }
+    let since_ms = try { object.opt_u64("timestamp")? } catch { std.json.Bad { .. } => .None }
+    let reason: Reason = match name {
+        .Some(text) => Reason.from_name(text),
+        .None => .Unreadable,
+    }
+    AnswerBody { reason, since_ms }
+}
+
+priv fn unknown_reason(name: str) -> Reason {
+    let kept = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        if kept.len() == MAX_REASON_NAME { break }
+        let b = name.byte(i)
+        if std.text.is_ascii_alnum(b) { kept.push_byte(b) }
+    }
+    if kept.is_empty() { return .Unreadable }
+    // ASCII letters and digits are always UTF-8.
+    try { .Other(kept.to_str()?) } catch { std.Malformed { .. } => .Unreadable }
+}

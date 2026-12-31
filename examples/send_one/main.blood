@@ -1,0 +1,146 @@
+// Sends one notification to one device through Apple's APNs.
+//
+//   send_one TITLE BODY
+//
+// Settings come from the environment: APNS_KEY_FILE (the .p8 file), APNS_KEY_ID, APNS_TEAM_ID, APNS_TOPIC (the app's bundle id),
+// APNS_DEVICE (the device token), and APNS_SANDBOX=1 for an app that Xcode installed.
+// Exit code: 0 if Apple accepted it, 1 if not, 2 for wrong use.
+namespace send_one
+
+const USAGE: str = "usage: send_one TITLE BODY"
+
+priv struct Settings {
+    key_file: str
+    key_id: str
+    team_id: str
+    topic: str
+    device: str
+    sandbox: bool
+}
+
+priv struct WrongUse { what: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, tls.Unaudited } { run() }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, http.HostLookup, tls.Tls } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try { send(settings()?, args[0], args[1])? } catch {
+        WrongUse { what } => {
+            std.sys.Stdio.eprintln("send_one: $what")
+            2
+        }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("send_one: can't read the key file $path: $kind")
+            1
+        }
+        courier_apns.SetupError.Key => {
+            std.sys.Stdio.eprintln("send_one: APNS_KEY_FILE is not a .p8 key from Apple (a P-256 private key in PEM)")
+            1
+        }
+        courier_apns.SetupError.KeyId => {
+            std.sys.Stdio.eprintln("send_one: APNS_KEY_ID must be 10 capital letters and digits")
+            1
+        }
+        courier_apns.SetupError.TeamId => {
+            std.sys.Stdio.eprintln("send_one: APNS_TEAM_ID must be 10 capital letters and digits")
+            1
+        }
+    }
+}
+
+priv fn setting(name: str) -> str needs { std.sys.Env } fails { WrongUse } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { fail WrongUse { what: "$name is not set" } }
+    value
+}
+
+priv fn settings() -> Settings needs { std.sys.Env } fails { WrongUse } {
+    let sandbox = std.sys.Env.var("APNS_SANDBOX") ?? ""
+    if sandbox != "" && sandbox != "0" && sandbox != "1" { fail WrongUse { what: "APNS_SANDBOX must be 1, 0 or not set" } }
+    Settings {
+        key_file: setting("APNS_KEY_FILE")?,
+        key_id: setting("APNS_KEY_ID")?,
+        team_id: setting("APNS_TEAM_ID")?,
+        topic: setting("APNS_TOPIC")?,
+        device: setting("APNS_DEVICE")?,
+        sandbox: sandbox == "1",
+    }
+}
+
+priv fn send(s: Settings, title: str, body: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup,
+        tls.Tls }
+    fails { std.sys.IoError, courier_apns.SetupError } {
+    let p8 = std.sys.Fs.read(s.key_file)?
+    let endpoint: courier_apns.Endpoint = if s.sandbox { .Sandbox } else { .Production }
+    let config = courier_apns.Config { endpoint, key_id: s.key_id.clone(), team_id: s.team_id.clone() }
+    let roots = try { tls.TrustStore.system()? } catch {
+        e => {
+            std.sys.Stdio.eprintln("send_one: can't read the system's certificate authorities: $e")
+            return 1
+        }
+    }
+    let client = courier_apns.Client.open(move config, p8, move roots)?
+    defer courier_apns.Client.close(move client)
+    let note = courier.apns.Notification { topic: s.topic.clone(), title: title.clone(), body: body.clone() }
+    try {
+        let delivery = client.send(note, s.device)?
+        std.sys.Stdio.eprintln("send_one: ${describe(delivery.outcome)}")
+        if delivery.outcome == .Sent { 0 } else { 1 }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("send_one: can't send this notification: ${e.text()}")
+            1
+        }
+    }
+}
+
+/// What happened, and what to do about it. It never holds the device token.
+priv fn describe(outcome: courier.apns.Outcome) -> str {
+    match outcome {
+        .Sent => "sent: Apple accepted it (that doesn't say that the device got it)",
+        .DeviceGone { since_ms } => {
+            let since = if since_ms is .Some(ms) { " after $ms (milliseconds since 1970)" } else { " since" }
+            "not delivered: the app is gone, or its token was replaced. Delete the token, unless the device registered it again$since"
+        }
+        .TryLater { why, after_s } => {
+            let server_error = why is .Answered { status, .. } && status >= 500
+            let wait = if after_s is .Some(s) {
+                "in $s seconds or later"
+            } else if server_error {
+                "in 15 minutes or later"
+            } else {
+                "later"
+            }
+            // Apple doesn't say that a notification it answered with a 5xx was not delivered.
+            let result = if server_error { "probably not delivered, but that is not certain" } else { "not delivered" }
+            let cause = match why {
+                .Answered { status, reason } => "Apple answered $status $reason",
+                .NoConnection { detail } => "no connection: $detail",
+                .NotSent => "it was not sent in time",
+            }
+            "$result ($cause). Try again $wait"
+        }
+        .Refused { status, reason } => "refused: $status $reason. ${advice(reason)}",
+        .NotAToken => "not sent: APNS_DEVICE is not a device token (64 to 200 hexadecimal digits)",
+        .Unconfirmed { why } => "it may have been delivered ($why): look at the device before you send it again",
+    }
+}
+
+priv fn advice(reason: courier.apns.Reason) -> str {
+    match reason {
+        .BadDeviceToken => "Check APNS_SANDBOX (1 for an app that Xcode installed) and APNS_DEVICE",
+        .DeviceTokenNotForTopic | .BadTopic | .TopicDisallowed | .MissingTopic => "Check that APNS_TOPIC is the bundle id of the app",
+        .InvalidProviderToken | .UnrelatedKeyIdInToken | .BadEnvironmentKeyIdInToken | .Forbidden =>
+            "Check APNS_KEY_ID, APNS_TEAM_ID and APNS_KEY_FILE, and what the key is allowed to do",
+        .ExpiredProviderToken => "Check the clock of this computer",
+        _ => "Sending it again will not help",
+    }
+}

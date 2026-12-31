@@ -1,0 +1,86 @@
+namespace courier_apns
+
+/// Which of Apple's servers to talk to.
+@derive(Copy, Eq, Show)
+pub enum Endpoint {
+    /// For apps from the App Store and TestFlight.
+    Production
+    /// For apps that Xcode installed.
+    Sandbox
+    /// A fake server on 127.0.0.1, for tests: with TLS, or without.
+    Loopback { port: u16, secure: bool }
+}
+
+pub struct Config {
+    pub endpoint: Endpoint
+    /// From the page of the key in Apple's developer account: 10 characters.
+    pub key_id: str
+    /// From the membership page in Apple's developer account: 10 characters.
+    pub team_id: str
+    /// 443, or 2197 if a firewall blocks that. `.Loopback` has its own.
+    pub port: u16 = 443
+    /// How long to wait for a connection. It does not cover the lookup of the server's name, which Blood 0.0.28 can't interrupt: with
+    /// a DNS server that doesn't answer, connecting takes as long as the system's resolver tries.
+    pub connect_timeout_ms: u64 = 10_000
+    /// How long to wait for the answer to one notification.
+    pub answer_timeout_ms: u64 = 30_000
+    /// How long one call of `send` or `send_many` may take. A lookup of the server's name can make it longer: see
+    /// `connect_timeout_ms`.
+    pub total_timeout_ms: u64 = 300_000
+    /// A connection that was not used for this long is replaced before the next notification.
+    pub max_idle_ms: u64 = 300_000
+}
+
+/// Sends notifications over one connection to Apple, which it opens when it is needed and keeps.
+pub linear struct Client {
+    priv config: Config
+    priv signer: Signer
+    priv roots: tls.TrustStore
+    priv socket: Option<http.H2Socket>
+    /// The server's limit of streams is known on this connection.
+    priv settled: bool = false
+    priv used_ns: u64
+}
+
+/// What happened for one device.
+pub struct Delivery {
+    /// The apns-id of the notification: the one Apple answered with, or else the one it was sent with. Empty if it wasn't sent.
+    pub id: str
+    pub outcome: courier.apns.Outcome
+}
+
+/// Reads the key. It doesn't connect yet. `p8` is the content of the .p8 file, and `roots` are the certificate authorities to
+/// trust: `tls.TrustStore.system()`.
+pub fn Client.open(move config: Config, p8: [u8], move roots: tls.TrustStore) -> Client fails { SetupError } {
+    let signer = Signer.open(p8, config.key_id, config.team_id)?
+    Client { config, signer, roots, socket: .None, used_ns: 0 }
+}
+
+/// Sends a notification to one device.
+pub fn Client.send(mut c: Client, n: courier.apns.Notification, device: str) -> Delivery
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } fails { courier.apns.Invalid } {
+    let all = c.send_many(n, [device.clone()])?
+    all.pop() ?? Delivery { id: "", outcome: .TryLater { why: .NotSent, after_s: .None } }
+}
+
+/// Sends a notification to many devices at the same time. The answer has one entry for each device, in the same order.
+pub fn Client.send_many(mut c: Client, n: courier.apns.Notification, devices: Vec<str>) -> Vec<Delivery>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } fails { courier.apns.Invalid } {
+    let prepared = n.prepare()?
+    if devices.len() > 1 && !prepared.id.is_empty() { fail courier.apns.Invalid.IdForMany }
+    if devices.is_empty() { return [] }
+    let batch = new_batch(move prepared, devices, plus_ms(std.sys.Clock.now(), c.config.total_timeout_ms))
+    deliver(mut c, mut batch)
+    c.used_ns = std.sys.Clock.now()
+    batch.out.clone()
+}
+
+/// Closes the connection and wipes the key.
+pub fn Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let Client { signer, socket, .. } = move c
+    match move socket {
+        .Some(s) => http.H2Socket.close(move s),
+        .None => (),
+    }
+    Signer.close(move signer)
+}

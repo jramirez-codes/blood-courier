@@ -1,0 +1,9 @@
+Package {
+    name: "courier_es256"
+    version: "0.1.0"
+    entry: "courier_es256.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "courier_apns", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

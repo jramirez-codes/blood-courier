@@ -1,0 +1,25 @@
+namespace courier_es256
+
+/// `courier_es256 KEY_FILE OUT_FILE KEY_ID TEAM_ID`: writes a provider token to OUT_FILE, for `dev/check-token`.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 4 { return complain("usage: courier_es256 KEY_FILE OUT_FILE KEY_ID TEAM_ID") }
+        let p8 = std.sys.Fs.read(args[0]) catch { std.sys.IoError { .. } => return complain("can't read the key file") }
+        let signer = courier_apns.Signer.open(p8, args[2], args[3]) catch {
+            courier_apns.SetupError.Key => return complain("not a P-256 private key")
+            courier_apns.SetupError.KeyId => return complain("bad key id")
+            courier_apns.SetupError.TeamId => return complain("bad team id")
+        }
+        defer courier_apns.Signer.close(move signer)
+        let token = courier_apns.Signer.current(mut signer)
+        if token.is_empty() { return complain("can't make a token") }
+        std.sys.write_text(args[1], token) catch { std.sys.IoError { .. } => return complain("can't write the token") }
+        0
+    }
+}
+
+fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}

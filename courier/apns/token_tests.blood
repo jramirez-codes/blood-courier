@@ -1,0 +1,101 @@
+namespace courier.apns
+
+test "the text to sign is base64url of the header and the claims" {
+    let want = "eyJhbGciOiJFUzI1NiIsImtpZCI6IkFCQzEyM0RFRkcifQ.eyJpc3MiOiJURUFNMDk4NzY1IiwiaWF0IjoxNzAwMDAwMDAwfQ"
+    assert token_input("ABC123DEFG", "TEAM098765", 1_700_000_000)? == want
+}
+
+priv fn bad_ids(key_id: str, team_id: str) -> Option<BadToken> {
+    let _ = token_input(key_id, team_id, 0) catch { e => return .Some(e) }
+    .None
+}
+
+test "an id that isn't 10 capital letters and digits is refused" {
+    for id in ["", "ABC123DEF", "ABC123DEFGH", "abc123defg", "ABC123DEF\"", "ABC123DEF ", "ABC123DE\u{e9}"] {
+        assert bad_ids(id, "TEAM098765") == .Some(.KeyId)
+        assert bad_ids("ABC123DEFG", id) == .Some(.TeamId)
+    }
+    assert bad_ids("0123456789", "ABCDEFGHIZ") == .None
+}
+
+/// An INTEGER with these content bytes, which may be malformed.
+priv fn integer(mut out: Vec<u8>, content: [u8]) {
+    out.push(0x02)
+    out.push(content.len().to_u8())
+    for b in content { out.push(b) }
+}
+
+priv fn sequence(r: [u8], s: [u8]) -> Vec<u8> {
+    let body: Vec<u8> = []
+    integer(mut body, r)
+    integer(mut body, s)
+    let out: Vec<u8> = [0x30, body.len().to_u8()]
+    for b in body { out.push(b) }
+    out
+}
+
+priv fn der_refused(der: [u8]) -> bool { (try signature_from_der(der)).is_err() }
+
+/// 0x80 and then 31 times 1, after the zero that DER puts before a high bit.
+priv fn high() -> Vec<u8> {
+    let v: Vec<u8> = [0, 0x80]
+    for _ in 0..31 { v.push(1) }
+    v
+}
+
+test "small integers are padded on the left and the zero before a high bit is dropped" {
+    let got = signature_from_der(sequence([5, 6], high()))?
+    let want: Vec<u8> = Vec.filled(30, 0)
+    want.push(5)
+    want.push(6)
+    want.push(0x80)
+    for _ in 0..31 { want.push(1) }
+    assert std.slice.eq(got, want)
+}
+
+test "integers that DER or P-256 doesn't allow are refused" {
+    let good: [u8; 1] = [1]
+    let long: Vec<u8> = Vec.filled(33, 1)
+    let longer: Vec<u8> = Vec.filled(34, 1)
+    longer[0] = 0
+    longer[1] = 0x80
+    let bad: Vec<Vec<u8>> = [[], [0], [0x80], [0xff, 1], [0, 1], [0, 0], move long, move longer]
+    for content in bad {
+        assert der_refused(sequence(content, good))
+        assert der_refused(sequence(good, content))
+    }
+}
+
+test "a wrong outer form is refused" {
+    let bad: Vec<Vec<u8>> = [
+        [0x31, 6, 2, 1, 1, 2, 1, 1],
+        [0x30, 5, 2, 1, 1, 2, 1, 1],
+        [0x30, 7, 2, 1, 1, 2, 1, 1],
+        [0x30, 0x81, 6, 2, 1, 1, 2, 1, 1],
+        [0x30, 6, 3, 1, 1, 2, 1, 1],
+        [0x30, 6, 2, 1, 1, 3, 1, 1],
+        [0x30, 6, 2, 9, 1, 2, 1, 1],
+        [0x30, 6, 2, 1, 1, 2, 2, 1],
+        [0x30, 3, 2, 1, 1],
+        [0x30, 0],
+        [0x30, 7, 2, 1, 1, 2, 1, 1, 0],
+        [0x30, 6, 2, 1, 1, 2, 1, 1, 0],
+    ]
+    for der in bad { assert der_refused(der) }
+    assert !der_refused([0x30, 6, 2, 1, 1, 2, 1, 1])
+}
+
+test "every cut-off prefix of a good signature is refused" {
+    let good = sequence(high(), high())
+    assert !der_refused(good)
+    for n in 0..good.len() { assert der_refused(good[0..n]) }
+}
+
+test "a token ends in the 86 characters of 64 bytes" {
+    let parts = token_text("a.b", sequence(high(), [1]))?.split(".")
+    assert parts.len() == 3
+    assert parts[0] == "a"
+    assert parts[1] == "b"
+    assert parts[2].len() == 86
+    assert (try token_text("a.b", [])).is_err()
+}
