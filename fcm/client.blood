@@ -8,6 +8,7 @@ pub enum Endpoint {
     Loopback { port: u16, login_port: u16, secure: bool }
 }
 
+@derive(Copy)
 pub struct Config {
     pub endpoint: Endpoint = .Google
     /// How long to wait for a connection. It does not cover the lookup of the server's name, which Blood 0.0.28 can't interrupt: with
@@ -24,22 +25,86 @@ pub struct Config {
 
 /// Sends messages for one Firebase project. It is `linear`: close it with `Client.close`, which wipes the key.
 pub linear struct Client {
-    priv config: Config
+    priv total_timeout_ms: u64
+    priv times: courier_wire.Times
+    priv policy: http.H2Policy
+    priv login_url: http.Url
+    priv url: http.Url
+    priv path: str
+    priv line: courier_wire.Line
     priv roots: tls.TrustStore
     priv signer: Option<Signer>
+    priv access: Option<Token>
 }
 
 /// Reads the JSON file of a service account. It does not connect or log in yet.
-pub fn Client.open(move config: Config, account: [u8], move roots: tls.TrustStore) -> Client fails { SetupError } { fail SetupError.Key }
+pub fn Client.open(move config: Config, account: [u8], move roots: tls.TrustStore) -> Client fails { SetupError } {
+    let parsed = courier.fcm.ServiceAccount.from_json(account) catch {
+        courier.fcm.BadAccount.TooLarge => fail SetupError.Account { why: .TooLarge },
+        why => fail SetupError.Account { why },
+    }
+    let project_id = parsed.project_id.clone()
+    let signer = Signer.open(move parsed)?
+    new_client(move config, project_id, .Some(move signer), .None, move roots)
+}
 
 /// Uses an access token that you got yourself, for example from the metadata server of Google Cloud. It needs the scope `courier.fcm.SCOPE`. The client
 /// never logs in, and never renews it: give it a new one with `set_token`. Provide `courier.fcm.Rs256.None` if you have no signer.
 pub fn Client.with_token(move config: Config, project_id: str, access_token: str, move roots: tls.TrustStore) -> Client fails { SetupError } {
-    fail SetupError.AccessToken
+    if !courier.fcm.is_project_id(project_id) { fail SetupError.ProjectId }
+    if !courier.fcm.is_access_token(access_token) { fail SetupError.AccessToken }
+    new_client(move config, project_id, .None, .Some(given(access_token)), move roots)
 }
 
 /// Replaces the access token, for the next call of `send` or `send_many`.
-pub fn Client.set_token(mut c: Client, access_token: str) fails { SetupError } { fail SetupError.AccessToken }
+pub fn Client.set_token(mut c: Client, access_token: str) fails { SetupError } {
+    if !courier.fcm.is_access_token(access_token) { fail SetupError.AccessToken }
+    c.access = .Some(given(access_token))
+}
+
+/// A token from the caller. Its 55 minutes count from its first use: there is no clock here.
+priv fn given(access_token: str) -> Token { Token { value: access_token.clone(), made: .None, life_s: courier.fcm.LOGIN_LIFE_S } }
+
+priv fn new_client(move config: Config, project_id: str, move signer: Option<Signer>, move access: Option<Token>,
+    move roots: tls.TrustStore) -> Client {
+    let policy = http.H2Policy {}
+    let scheme: http.Scheme = .Https
+    let port: u16 = 443
+    let login_port: u16 = 443
+    let host: str = "fcm.googleapis.com"
+    let login_host: str = courier.fcm.TOKEN_HOST.clone()
+    match config.endpoint {
+        .Google => (),
+        .Loopback { port: local, login_port: local_login, secure } => {
+            port = local
+            login_port = local_login
+            if !secure { scheme = .Http }
+            policy = http.H2Policy { allow_http: !secure, allow_private_ips: true }
+            host = "127.0.0.1"
+            login_host = "127.0.0.1"
+        },
+    }
+    let times = courier_wire.Times {
+        connect_ms: config.connect_timeout_ms,
+        answer_ms: config.answer_timeout_ms,
+        idle_ms: config.max_idle_ms,
+    }
+    let url = http.Url { scheme, host, port, target: "/" }
+    let login_url = http.Url { scheme, host: login_host, port: login_port, target: courier.fcm.TOKEN_PATH.clone() }
+    let line = courier_wire.Line.new(url, policy, times, SEND_BODY, roots.clone())
+    Client {
+        total_timeout_ms: config.total_timeout_ms,
+        times,
+        policy,
+        login_url,
+        url,
+        path: "/v1/projects/$project_id/messages:send",
+        line,
+        roots,
+        signer,
+        access,
+    }
+}
 
 /// Sends one message to one device.
 pub fn Client.send(mut c: Client, m: courier.fcm.Message, device: str) -> courier.fcm.Delivery
@@ -53,11 +118,52 @@ pub fn Client.send(mut c: Client, m: courier.fcm.Message, device: str) -> courie
 pub fn Client.send_many(mut c: Client, m: courier.fcm.Message, devices: Vec<str>) -> Vec<courier.fcm.Delivery>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, courier.fcm.Rs256 }
     fails { courier.fcm.Invalid } {
-    []
+    let prepared = m.prepare()?
+    if devices.is_empty() { return [] }
+    let end = courier_wire.plus_ms(std.sys.Clock.now(), c.total_timeout_ms)
+    let (batch, queue) = new_batch(c.url, c.path, move prepared, devices)
+    let relogged = false
+    while !queue.is_empty() && std.sys.Clock.now() < end {
+        let now = courier_wire.clock()
+        if c.access is .Some(t) && t.made is .None { c.access = .Some(Token { made: .Some(now), ..t.clone() }) }
+        if c.signer is .Some(signer) {
+            let wanted = match c.access {
+                .Some(t) => token_is_due(t, now),
+                .None => true,
+            }
+            if wanted {
+                match try log_in(signer, c.login_url, c.policy, c.times, c.roots, end) {
+                    .Ok(t) => { c.access = .Some(t.clone()) },
+                    .Err(why) => {
+                        for slot in queue { batch.out[slot] = not_logged_in(why) }
+                        break
+                    },
+                }
+            }
+        }
+        let .Some(access) = c.access.clone() else { break }
+        batch.access = access
+        batch.renewable = c.signer.is_some()
+        batch.may_relogin = batch.renewable && !relogged
+        batch.refused = false
+        c.line.run(mut batch, queue, end)
+        queue = std.mem.replace(mut batch.again, [])
+        if batch.refused {
+            // A token from the caller stays: only the caller can replace it.
+            if batch.renewable { c.access = .None }
+            if !batch.may_relogin {
+                for slot in queue { batch.out[slot] = not_logged_in(.TokenRefused) }
+                break
+            }
+            relogged = true
+        }
+    }
+    batch.out.clone()
 }
 
 pub fn Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
-    let Client { signer, .. } = move c
+    let Client { line, signer, .. } = move c
+    courier_wire.Line.close(move line)
     match move signer {
         .Some(s) => Signer.close(move s),
         .None => (),

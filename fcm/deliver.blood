@@ -1,0 +1,95 @@
+// The messages of one call, as the connection sees them.
+namespace courier_fcm
+
+/// FCM's answers are small.
+priv const SEND_BODY: u64 = 16_384
+
+/// One device of a call.
+priv struct Slot {
+    token: str
+    /// It was refused once for its access token, and may be sent again with a new one.
+    renewed: bool = false
+}
+
+priv struct Batch {
+    url: http.Url
+    path: str
+    prepared: courier.fcm.Prepared
+    slots: Vec<Slot>
+    out: Vec<courier.fcm.Delivery>
+    /// The access token of this run.
+    access: Token = Token { value: "", made: .None, life_s: 0 }
+    /// The client can get another token when this one is due.
+    renewable: bool = false
+    /// A 401 in this call can still be answered with a new login.
+    may_relogin: bool = false
+    /// FCM refused this access token.
+    refused: bool = false
+    /// The slots that wait for a new access token.
+    again: Vec<u64> = []
+}
+
+priv fn not_logged_in(why: courier.fcm.LoginError) -> courier.fcm.Delivery {
+    courier.fcm.Delivery { name: "", outcome: .NotLoggedIn { why: why.clone() } }
+}
+
+/// The batch, and the slots to send.
+priv fn new_batch(url: http.Url, path: str, move prepared: courier.fcm.Prepared, devices: Vec<str>) -> (Batch, Vec<u64>) {
+    let slots: Vec<Slot> = []
+    let out: Vec<courier.fcm.Delivery> = []
+    let queue: Vec<u64> = []
+    for device in devices {
+        match try courier.fcm.device_token(device) {
+            .Ok(token) => {
+                queue.push(slots.len())
+                slots.push(Slot { token: token.clone() })
+                out.push(courier.fcm.Delivery { name: "", outcome: .TryLater { why: .NotSent, after_s: .None } })
+            },
+            .Err(_) => {
+                slots.push(Slot { token: "" })
+                out.push(courier.fcm.Delivery { name: "", outcome: .NotAToken })
+            },
+        }
+    }
+    (Batch { url: url.clone(), path: path.clone(), prepared, slots, out }, queue)
+}
+
+impl courier_wire.Job for Batch {
+    fn request(mut b: Batch, slot: u64, now: courier_wire.Now) -> Option<courier_wire.Request> {
+        if b.refused || (b.renewable && token_is_due(b.access, now)) {
+            b.again.push(slot)
+            return .None
+        }
+        let fields = courier_wire.post(b.url, b.path)
+        fields.push(courier_wire.secret_field("authorization", "Bearer ${b.access.value}"))
+        fields.push(http.H2Field.new("content-type", "application/json; charset=utf-8"))
+        .Some(courier_wire.Request { headers: fields, body: b.prepared.body_for(b.slots[slot].token) })
+    }
+
+    fn answered(mut b: Batch, slot: u64, answer: courier_wire.Answer, now: courier_wire.Now) -> bool {
+        let said = courier.fcm.read_answer(answer.status, answer.body, answer.after_s)
+        // This 401 is about the project's key for Apple or the web, not about the access token.
+        let third_party = said.outcome is .Refused { code: .ThirdPartyAuthError, .. }
+        if answer.status != 401 || third_party {
+            b.out[slot] = said
+            return false
+        }
+        // FCM answers 401 before it takes a message, so sending it again can't show it twice.
+        b.refused = true
+        if b.may_relogin && !b.slots[slot].renewed {
+            b.slots[slot].renewed = true
+            b.again.push(slot)
+        } else {
+            b.out[slot] = not_logged_in(.TokenRefused)
+        }
+        false
+    }
+
+    fn unconfirmed(mut b: Batch, slot: u64, why: courier_wire.Doubt) {
+        b.out[slot] = courier.fcm.Delivery { name: "", outcome: .Unconfirmed { why: fcm_doubt(why) } }
+    }
+
+    fn no_connection(mut b: Batch, slot: u64, detail: str) {
+        b.out[slot] = courier.fcm.Delivery { name: "", outcome: .TryLater { why: .NoConnection { detail: detail.clone() }, after_s: .None } }
+    }
+}
