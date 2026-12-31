@@ -34,7 +34,7 @@ priv fn sequence(r: [u8], s: [u8]) -> Vec<u8> {
     out
 }
 
-priv fn refused(der: [u8]) -> bool { (try signature_from_der(der)).is_err() }
+priv fn der_refused(der: [u8]) -> bool { (try signature_from_der(der)).is_err() }
 
 /// 0x80 and then 31 times 1, after the zero that DER puts before a high bit.
 priv fn high() -> Vec<u8> {
@@ -61,8 +61,8 @@ test "integers that DER or P-256 doesn't allow are refused" {
     longer[1] = 0x80
     let bad: Vec<Vec<u8>> = [[], [0], [0x80], [0xff, 1], [0, 1], [0, 0], move long, move longer]
     for content in bad {
-        assert refused(sequence(content, good))
-        assert refused(sequence(good, content))
+        assert der_refused(sequence(content, good))
+        assert der_refused(sequence(good, content))
     }
 }
 
@@ -81,14 +81,14 @@ test "a wrong outer form is refused" {
         [0x30, 7, 2, 1, 1, 2, 1, 1, 0],
         [0x30, 6, 2, 1, 1, 2, 1, 1, 0],
     ]
-    for der in bad { assert refused(der) }
-    assert !refused([0x30, 6, 2, 1, 1, 2, 1, 1])
+    for der in bad { assert der_refused(der) }
+    assert !der_refused([0x30, 6, 2, 1, 1, 2, 1, 1])
 }
 
 test "every cut-off prefix of a good signature is refused" {
     let good = sequence(high(), high())
-    assert !refused(good)
-    for n in 0..good.len() { assert refused(good[0..n]) }
+    assert !der_refused(good)
+    for n in 0..good.len() { assert der_refused(good[0..n]) }
 }
 
 test "a token ends in the 86 characters of 64 bytes" {
