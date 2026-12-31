@@ -1,0 +1,79 @@
+// The access token: getting it from Google, and knowing when to get a new one.
+namespace courier_fcm
+
+/// Google's answer to a login is small.
+priv const LOGIN_BODY: u64 = 16_384
+
+priv struct Token {
+    value: str
+    /// `.None` for a token that was given and not used yet.
+    made: Option<courier_wire.Now>
+    /// How long it is valid, in seconds.
+    life_s: u64
+}
+
+/// Renew 5 minutes early, or half way through a short life. Never at once: a new token must get its turn.
+priv fn token_is_due(t: Token, now: courier_wire.Now) -> bool {
+    let .Some(made) = t.made else { return false }
+    let steady: u64 = if now.ns > made.ns { (now.ns - made.ns) / 1_000_000_000 } else { 0 }
+    let by_wall: u64 = if now.wall_s > made.wall_s { now.wall_s - made.wall_s } else { 0 }
+    let after: u64 = if t.life_s < 600 { t.life_s / 2 } else { t.life_s - 300 }
+    std.num.max(steady, by_wall) >= std.num.max(after, 1)
+}
+
+priv fn fcm_doubt(why: courier_wire.Doubt) -> courier.fcm.Doubt {
+    match why {
+        .ConnectionLost => .ConnectionLost,
+        .Timeout => .Timeout,
+        .Reset => .Reset,
+        .BrokenAnswer => .BrokenAnswer,
+    }
+}
+
+/// One login: what the connection asks for the request, and tells about the answer.
+priv struct LoginWork {
+    url: http.Url
+    /// Holds the signed login: a secret.
+    body: Vec<u8>
+    got: Option<Token> = .None
+    failed: Option<courier.fcm.LoginError> = .None
+}
+
+impl courier_wire.Job for LoginWork {
+    fn request(mut w: LoginWork, slot: u64, now: courier_wire.Now) -> Option<courier_wire.Request> {
+        let fields = courier_wire.post(w.url, courier.fcm.TOKEN_PATH)
+        fields.push(http.H2Field.new("content-type", "application/x-www-form-urlencoded"))
+        .Some(courier_wire.Request { headers: fields, body: w.body.clone() })
+    }
+
+    fn answered(mut w: LoginWork, slot: u64, answer: courier_wire.Answer, now: courier_wire.Now) -> bool {
+        match try courier.fcm.read_login(answer.status, answer.body, answer.after_s) {
+            .Ok(got) => {
+                w.got = .Some(Token { value: std.Redacted.expose(got.token).to_owned(), made: .Some(now), life_s: got.life_s })
+            },
+            .Err(why) => { w.failed = .Some(why.clone()) },
+        }
+        false
+    }
+
+    fn unconfirmed(mut w: LoginWork, slot: u64, why: courier_wire.Doubt) {
+        w.failed = .Some(courier.fcm.LoginError.NoAnswer { why: fcm_doubt(why) })
+    }
+
+    fn no_connection(mut w: LoginWork, slot: u64, detail: str) {
+        w.failed = .Some(courier.fcm.LoginError.NoConnection { detail: detail.clone() })
+    }
+}
+
+/// Logs in over a connection of its own.
+priv fn log_in(signer: Signer, url: http.Url, policy: http.H2Policy, times: courier_wire.Times, roots: tls.TrustStore, end_ns: u64) -> Token
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, courier.fcm.Rs256 }
+    fails { courier.fcm.LoginError } {
+    let body = std.bytes.of_str(Signer.login(signer, courier_wire.clock().wall_s)?)
+    let work = LoginWork { url: url.clone(), body }
+    let line = courier_wire.Line.new(url, policy, times, LOGIN_BODY, roots.clone())
+    line.run(mut work, [0], end_ns)
+    courier_wire.Line.close(move line)
+    if work.got is .Some(token) { return token.clone() }
+    fail work.failed.clone() ?? courier.fcm.LoginError.NotInTime
+}

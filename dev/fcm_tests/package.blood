@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "courier" }
         Dep { name: "courier_awslc", allow_ffi: true }
+        Dep { name: "courier_fake", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "courier_fcm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
