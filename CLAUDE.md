@@ -16,7 +16,8 @@ Not for web browsers: `tedin7/blood-webpush` does that.
   layer in a fetched package, used or not.
 - `examples/send_one/` and `examples/send_one_android/`: programs that send one notification.
 - `dev/`: scripts. CI runs them on x86_64 and ARM Linux and macOS 15, so they must work with bash 3.2 and BSD tools.
-  `dev/es256/` is a program for `dev/check-token`, and `dev/rs256/` one for `dev/check-rs256`. `dev/fake/` is the fake server of the tests.
+  `dev/es256/` is a program for `dev/check-token`, and `dev/rs256/` one for `dev/check-rs256`. `dev/fake/` is the fake server of the tests,
+  and `dev/fcm_tests/` holds the tests of `courier_fcm` that sign for real.
 
 ## Measured on Blood 0.0.28 (x86_64 Linux)
 - `tls` asks for `.Fs`, so a package with `caps: []` can't depend on it: `blood pkg lock` refuses. That is why `courier` makes the text
