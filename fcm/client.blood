@@ -39,10 +39,7 @@ pub linear struct Client {
 
 /// Reads the JSON file of a service account. It does not connect or log in yet.
 pub fn Client.open(move config: Config, account: [u8], move roots: tls.TrustStore) -> Client fails { SetupError } {
-    let parsed = courier.fcm.ServiceAccount.from_json(account) catch {
-        courier.fcm.BadAccount.TooLarge => fail SetupError.Account { why: .TooLarge },
-        why => fail SetupError.Account { why },
-    }
+    let parsed = courier.fcm.ServiceAccount.from_json(account) catch { why => fail SetupError.Account { why } }
     let project_id = parsed.project_id.clone()
     let signer = Signer.open(move parsed)?
     new_client(move config, project_id, .Some(move signer), .None, move roots)
@@ -56,7 +53,8 @@ pub fn Client.with_token(move config: Config, project_id: str, access_token: str
     new_client(move config, project_id, .None, .Some(given(access_token)), move roots)
 }
 
-/// Replaces the access token, for the next call of `send` or `send_many`.
+/// Replaces the access token, for the next call of `send` or `send_many`. A client with a service account uses it for 55 minutes from its first use, or
+/// until FCM refuses it, and logs in again after that.
 pub fn Client.set_token(mut c: Client, access_token: str) fails { SetupError } {
     if !courier.fcm.is_access_token(access_token) { fail SetupError.AccessToken }
     c.access = .Some(given(access_token))

@@ -301,8 +301,8 @@ Only what the server certainly did not take:
 - the server said with `GOAWAY` that it was not processed, or
 - the server refused the login:
   - Apple answered `ExpiredProviderToken` and the token could be renewed (once for each device). The `apns-id` stays the same.
-  - FCM answered 401. The client logs in once more in that call, and sends the refused messages again. It can't do that with a token
-    that you gave.
+  - FCM answered 401. The client logs in once more in that call, and sends the refused messages again. It can't do that without a
+    service account: then you have to give it a new token.
 
 After 3 tries that the server did not process, the outcome is `.TryLater`. FCM has no key against doubles (no idempotency key), so
 nothing else is ever sent twice to it.
