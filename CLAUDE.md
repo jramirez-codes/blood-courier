@@ -48,8 +48,9 @@ Not for web browsers: `tedin7/blood-webpush` does that.
 - `tls.ServerKey.expose_secret` of an RSA key gives the length of n in 2 bytes, n, e in 8 bytes, then the private parts.
 - A package fetched from Git that depends on another member needs a `Grant` for that member's capabilities from whoever installs it. An FFI package
   as a direct dependency needs only `allow_ffi: true`.
-- An FFI package in `test_deps` doesn't work: the test is refused because its package doesn't declare `.Ffi`. In `deps` it works. That is why the
-  tests of `courier_fcm` that sign for real are in a package of their own, `dev/fcm_tests/`. `test_deps` don't reach who fetches a package.
+- An FFI package in `test_deps` doesn't work: the test is refused because its package doesn't declare `.Ffi`. In `deps` it works, but only
+  the body of a test or of `main` can provide its layers: a helper has to ask for them with `needs`. That is why the tests of `courier_fcm` that
+  sign for real are in a package of their own, `dev/fcm_tests/`. `test_deps` don't reach who fetches a package.
 
 ## Read from the documentation of Blood 0.0.28, not tried
 - `H2Socket.connect` looks up the name before it uses its deadline. `http.DnsLookup` is a blocking `getaddrinfo`, and tasks can't
