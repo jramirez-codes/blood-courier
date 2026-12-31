@@ -1,0 +1,340 @@
+namespace courier.fcm
+
+// The key in these files is made up: it is only text between the markers of a key.
+priv const PEM: str = "-----BEGIN PRIVATE KEY-----\nMADEUPKEYFORTESTS\n-----END PRIVATE KEY-----\n"
+
+priv fn account_text(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, value)
+    out.to_str() ?? ""
+}
+
+/// The fields of a file as Google makes it, each with its value in JSON.
+priv fn account_fields() -> Vec<(str, str)> {
+    [
+        ("type", account_text("service_account")),
+        ("project_id", account_text("my-project-1")),
+        ("private_key_id", account_text("0123456789abcdef0123456789abcdef01234567")),
+        ("private_key", account_text(PEM)),
+        ("client_email", account_text("push@my-project-1.iam.gserviceaccount.com")),
+        ("client_id", account_text("100000000000000000000")),
+        ("auth_uri", account_text("https://accounts.google.com/o/oauth2/auth")),
+        ("token_uri", account_text(TOKEN_URI)),
+        ("auth_provider_x509_cert_url", account_text("https://www.googleapis.com/oauth2/v1/certs")),
+        ("client_x509_cert_url", account_text("https://www.googleapis.com/robot/v1/metadata/x509/push")),
+        ("universe_domain", account_text("googleapis.com")),
+    ]
+}
+
+/// The good file with the field `name` set to the JSON in `value`, or left out if `value` is empty.
+priv fn account_with(name: str, value: str) -> str {
+    let members: Vec<str> = []
+    for field in account_fields() {
+        let json = if field.0 == name { value } else { field.1.clone() }
+        if !json.is_empty() { members.push("\"${field.0}\":$json") }
+    }
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn account_good() -> str { account_with("", "") }
+
+priv fn account_refusal(file: str) -> Option<BadAccount> {
+    let _ = ServiceAccount.from_json(std.bytes.of_str(file)) catch { why => return .Some(why) }
+    .None
+}
+
+priv fn account_taken(name: str, value: str) -> bool { account_refusal(account_with(name, value)) == .None }
+
+priv fn account_refused(name: str, value: str, why: BadAccount) -> bool { account_refusal(account_with(name, value)) == .Some(why) }
+
+priv fn account_repeat(piece: str, times: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..times { out.push_str(piece) }
+    out.to_str() ?? ""
+}
+
+test "a file as Google makes it" {
+    let a = ServiceAccount.from_json(std.bytes.of_str(account_good()))?
+    assert a.project_id == "my-project-1"
+    assert a.client_email == "push@my-project-1.iam.gserviceaccount.com"
+    assert a.key_id == "0123456789abcdef0123456789abcdef01234567"
+    let key = ServiceAccount.into_key(move a)
+    assert key == std.bytes.of_str(PEM)
+}
+
+test "Show of an account prints no key" {
+    let a = ServiceAccount.from_json(std.bytes.of_str(account_good()))?
+    let shown = "$a"
+    assert shown.contains("<REDACTED>")
+    assert !shown.contains("MADEUP") && !shown.contains("BEGIN") && !shown.contains("77, 65, 68")
+}
+
+test "fields that may be missing" {
+    assert account_taken("token_uri", "") && account_taken("universe_domain", "") && account_taken("client_id", "")
+    let a = ServiceAccount.from_json(std.bytes.of_str(account_with("private_key_id", "")))?
+    assert a.key_id == ""
+    let b = ServiceAccount.from_json(std.bytes.of_str(account_with("private_key_id", "\"\"")))?
+    assert b.key_id == ""
+}
+
+test "the size of the file" {
+    let good = account_good()
+    let full = "$good${account_repeat(" ", 65536 - good.len())}"
+    assert full.len() == 65536
+    assert account_refusal(full) == .None
+    assert account_refusal("$full ") == .Some(BadAccount.TooLarge)
+}
+
+test "files that are not one JSON object" {
+    let good = account_good()
+    assert account_refusal("") == .Some(BadAccount.NotJson)
+    assert account_refusal("  ") == .Some(BadAccount.NotJson)
+    assert account_refusal("[]") == .Some(BadAccount.NotJson)
+    assert account_refusal("null") == .Some(BadAccount.NotJson)
+    assert account_refusal("\"service_account\"") == .Some(BadAccount.NotJson)
+    assert account_refusal(good[0..good.len() / 2]) == .Some(BadAccount.NotJson)
+    assert account_refusal(good[0..good.len() - 1]) == .Some(BadAccount.NotJson)
+    assert account_refusal("${good}x") == .Some(BadAccount.NotJson)
+    assert account_refusal("$good{}") == .Some(BadAccount.NotJson)
+    assert account_refusal("$good \r\n\t") == .None
+    assert account_refusal(account_repeat("[", 60000)) == .Some(BadAccount.NotJson)
+}
+
+test "type" {
+    assert account_refused("type", "", .Type)
+    assert account_refused("type", "\"authorized_user\"", .Type)
+    assert account_refused("type", "1", .Type)
+    assert account_refusal("{}") == .Some(BadAccount.Type)
+}
+
+test "project_id" {
+    assert account_refused("project_id", "", .ProjectId)
+    assert account_refused("project_id", "7", .ProjectId)
+    assert account_refused("project_id", "null", .ProjectId)
+    assert account_refused("project_id", "\"a/b\"", .ProjectId)
+    assert account_taken("project_id", "\"example.com:proj\"")
+}
+
+test "what can be the id of a project" {
+    assert is_project_id("my-project-1") && is_project_id("example.com:proj") && is_project_id("a")
+    assert is_project_id(account_repeat("a", 100))
+    assert !is_project_id(account_repeat("a", 101))
+    assert !is_project_id("") && !is_project_id("..") && !is_project_id("a/b") && !is_project_id("A") && !is_project_id("1a")
+    assert !is_project_id("-a") && !is_project_id("aB") && !is_project_id("a b") && !is_project_id("a_b") && !is_project_id("a?b")
+}
+
+test "client_email" {
+    assert account_taken("client_email", "\"a@b\"")
+    assert account_taken("client_email", account_text("${account_repeat("a", 318)}@b"))
+    assert account_refused("client_email", account_text("${account_repeat("a", 319)}@b"), .ClientEmail)
+    let bad: Vec<str> = ["", "a@", "@ab", "ab@", "abc", "a@b@c", "a b@c", "a\"b@c", "a\\b@c", "a@b\n", "é@b"]
+    for email in bad {
+        assert account_refused("client_email", account_text(email), .ClientEmail)
+    }
+    assert account_refused("client_email", "", .ClientEmail)
+    assert account_refused("client_email", "[\"a@b\"]", .ClientEmail)
+}
+
+test "private_key_id" {
+    assert account_taken("private_key_id", "\"A-z_09\"")
+    assert account_taken("private_key_id", account_text(account_repeat("k", 128)))
+    assert account_refused("private_key_id", account_text(account_repeat("k", 129)), .KeyId)
+    assert account_refused("private_key_id", "\"a.b\"", .KeyId)
+    assert account_refused("private_key_id", "\"a\\\"b\"", .KeyId)
+    // A field of the wrong type counts as missing, and this one may be.
+    assert account_taken("private_key_id", "12")
+}
+
+test "private_key" {
+    assert account_refused("private_key", "", .PrivateKey)
+    assert account_refused("private_key", "true", .PrivateKey)
+    assert account_refused("private_key", "\"-----BEGIN PRIVATE KEY-----\"", .PrivateKey)
+    assert account_refused("private_key", "\"-----END PRIVATE KEY-----\"", .PrivateKey)
+    assert account_refused("private_key", account_text("-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----"), .PrivateKey)
+}
+
+test "token_uri is Google's or missing" {
+    let others: Vec<str> = [
+        "http://oauth2.googleapis.com/token",
+        "https://oauth2.googleapis.com/token/",
+        "https://example.com/token",
+        "https://oauth2.googleapis.com.evil.example/token",
+        "",
+    ]
+    for uri in others {
+        assert account_refused("token_uri", account_text(uri), .TokenUri)
+    }
+    assert account_taken("token_uri", "5")
+}
+
+test "universe_domain is googleapis.com or missing" {
+    assert account_refused("universe_domain", "\"example.com\"", .Universe)
+    assert account_refused("universe_domain", "\"\"", .Universe)
+}
+
+test "every refusal says what to do, and nothing from the file" {
+    let all: Vec<BadAccount> = [.TooLarge, .NotJson, .Type, .ProjectId, .ClientEmail, .KeyId, .PrivateKey, .TokenUri, .Universe]
+    for why in all {
+        let text = why.text()
+        assert !text.is_empty() && !text.contains("stub")
+    }
+}
+
+priv fn login_decoded(part: str) -> str fails { std.Malformed } {
+    std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(part), .UrlNoPad)?)?
+}
+
+priv fn login_claims(issued_at: u64, expires: u64) -> str {
+    let scope = "https://www.googleapis.com/auth/firebase.messaging"
+    "{\"iss\":\"a@b\",\"scope\":\"$scope\",\"aud\":\"https://oauth2.googleapis.com/token\",\"iat\":$issued_at,\"exp\":$expires}"
+}
+
+test "the text to sign" {
+    let input = login_input("a@b", "kid1", 1_700_000_000)
+    let parts = input.split(".")
+    assert parts.len() == 2
+    assert !input.contains("=")
+    assert login_decoded(parts[0])? == "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"kid1\"}"
+    assert login_decoded(parts[1])? == login_claims(1_700_000_000, 1_700_003_600)
+}
+
+test "the text to sign without a key id, and at the end of time" {
+    let parts = login_input("a@b", "", std.u64.MAX).split(".")
+    assert login_decoded(parts[0])? == "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
+    assert login_decoded(parts[1])? == login_claims(std.u64.MAX, std.u64.MAX)
+}
+
+test "the body of a login" {
+    let signature: [u8; 4] = [0xfb, 0xef, 0xff, 0x00]
+    let expected = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=aaa.bbb.--__AA"
+    assert login_body("aaa.bbb", signature) == expected
+}
+
+test "what can be an access token" {
+    assert is_access_token("ya29.a-b_c~d") && is_access_token(account_repeat("t", 4096))
+    assert !is_access_token("") && !is_access_token(account_repeat("t", 4097))
+    assert !is_access_token("a b") && !is_access_token("a\n") && !is_access_token("a\r\nX: y") && !is_access_token("é")
+}
+
+priv fn login_answer(token: str, kind: str, expires: str) -> str {
+    let members: Vec<str> = []
+    if !token.is_empty() { members.push("\"access_token\":$token") }
+    if !kind.is_empty() { members.push("\"token_type\":$kind") }
+    if !expires.is_empty() { members.push("\"expires_in\":$expires") }
+    "{${std.text.join(members, ",")}}"
+}
+
+/// The life of the token in an answer with status 200, or 0 if the answer is broken or the token is another one.
+priv fn login_life(body: str) -> u64 {
+    let .Some(answer) = (try read_login(200, std.bytes.of_str(body), .None)).ok() else { return 0 }
+    if std.Redacted.eq_str(answer.token, "ya29.secret") { answer.life_s } else { 0 }
+}
+
+priv fn login_error(status: u16, body: str, after_s: Option<u64>) -> Option<LoginError> {
+    let _ = read_login(status, std.bytes.of_str(body), after_s) catch { why => return .Some(why) }
+    .None
+}
+
+priv const GOOD_TOKEN: str = "\"ya29.secret\""
+
+test "a good answer to a login" {
+    assert login_life(login_answer(GOOD_TOKEN, "\"Bearer\"", "3599")) == 3599
+    assert login_life(login_answer(GOOD_TOKEN, "\"bearer\"", "1")) == 1
+    assert login_life(login_answer(GOOD_TOKEN, "\"BEARER\"", "3600")) == 3600
+    assert login_life(login_answer(GOOD_TOKEN, "\"Bearer\"", "999999")) == 3600
+}
+
+test "Show of an access token doesn't print it" {
+    let answer = read_login(200, std.bytes.of_str(login_answer(GOOD_TOKEN, "\"Bearer\"", "60")), .None)?
+    let shown = "$answer"
+    assert shown.contains("<REDACTED>") && !shown.contains("ya29")
+}
+
+test "answers with status 200 that can't be used" {
+    let broken: Vec<str> = [
+        login_answer("", "\"Bearer\"", "60"),
+        login_answer("7", "\"Bearer\"", "60"),
+        login_answer("\"a b\"", "\"Bearer\"", "60"),
+        login_answer("\"a\\nb\"", "\"Bearer\"", "60"),
+        login_answer(account_text(account_repeat("t", 4097)), "\"Bearer\"", "60"),
+        login_answer(GOOD_TOKEN, "", "60"),
+        login_answer(GOOD_TOKEN, "\"MAC\"", "60"),
+        login_answer(GOOD_TOKEN, "\"Bearer\"", ""),
+        login_answer(GOOD_TOKEN, "\"Bearer\"", "0"),
+        login_answer(GOOD_TOKEN, "\"Bearer\"", "-5"),
+        login_answer(GOOD_TOKEN, "\"Bearer\"", "1.5"),
+        login_answer(GOOD_TOKEN, "\"Bearer\"", "\"3600\""),
+        "${login_answer(GOOD_TOKEN, "\"Bearer\"", "60")}x",
+        "<html>no</html>",
+        "[]",
+        "",
+    ]
+    for body in broken {
+        assert login_error(200, body, .None) == .Some(LoginError.BrokenAnswer)
+    }
+}
+
+test "the size of an answer" {
+    let good = login_answer(GOOD_TOKEN, "\"Bearer\"", "60")
+    let full = "$good${account_repeat(" ", 16384 - good.len())}"
+    assert login_life(full) == 60
+    assert login_error(200, "$full ", .None) == .Some(LoginError.BrokenAnswer)
+    let refusal = "{\"error\":\"invalid_grant\"}${account_repeat(" ", 16384)}"
+    assert login_error(400, refusal, .None) == .Some(LoginError.Refused { status: 400, error: "" })
+}
+
+test "a refused login" {
+    let body = "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid JWT Signature.\"}"
+    assert login_error(400, body, .None) == .Some(LoginError.Refused { status: 400, error: "invalid_grant" })
+    let unauthorized = "{\"error\":\"invalid_client\"}"
+    assert login_error(401, unauthorized, .None) == .Some(LoginError.Refused { status: 401, error: "invalid_client" })
+    let object = "{\"error\":{\"code\":403,\"status\":\"PERMISSION_DENIED\"}}"
+    assert login_error(403, object, .None) == .Some(LoginError.Refused { status: 403, error: "" })
+    assert login_error(302, "moved", .None) == .Some(LoginError.Refused { status: 302, error: "" })
+    assert login_error(499, "{}", .None) == .Some(LoginError.Refused { status: 499, error: "" })
+}
+
+test "Google's error code is cut down" {
+    let odd = "{\"error\":\"bad code!\\n\\u001b[31m é_9\"}"
+    assert login_error(400, odd, .None) == .Some(LoginError.Refused { status: 400, error: "badcode31m_9" })
+    let long = "{\"error\":\"${account_repeat("e", 200)}\"}"
+    assert login_error(400, long, .None) == .Some(LoginError.Refused { status: 400, error: account_repeat("e", 64) })
+}
+
+test "try later" {
+    assert login_error(429, "", .Some(30)) == .Some(LoginError.TryLater { status: 429, after_s: .Some(30) })
+    assert login_error(429, "{}", .None) == .Some(LoginError.TryLater { status: 429, after_s: .None })
+    assert login_error(503, "busy", .Some(5)) == .Some(LoginError.TryLater { status: 503, after_s: .Some(5) })
+    assert login_error(500, "", .None) == .Some(LoginError.TryLater { status: 500, after_s: .None })
+    assert login_error(599, "", .None) == .Some(LoginError.TryLater { status: 599, after_s: .None })
+}
+
+test "other statuses" {
+    let good = login_answer(GOOD_TOKEN, "\"Bearer\"", "60")
+    let others: Vec<u16> = [0, 101, 201, 204, 299, 600, 65535]
+    for status in others {
+        assert login_error(status, good, .None) == .Some(LoginError.BrokenAnswer)
+    }
+}
+
+test "every login error says what to do" {
+    let all: Vec<LoginError> = [
+        .Refused { status: 400, error: "invalid_grant" },
+        .Refused { status: 401, error: "" },
+        .TryLater { status: 429, after_s: .Some(3) },
+        .TryLater { status: 503, after_s: .None },
+        .NoConnection { detail: "refused" },
+        .NoAnswer { why: .Timeout },
+        .BrokenAnswer,
+        .NotInTime,
+        .CantSign,
+        .WrongSignature,
+        .TokenRefused,
+    ]
+    for why in all {
+        let text = why.text()
+        assert !text.is_empty() && !text.contains("stub")
+    }
+    let grant = LoginError.Refused { status: 400, error: "invalid_grant" }.text()
+    assert grant.contains("deleted or disabled") && grant.contains("clock")
+}
