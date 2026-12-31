@@ -103,10 +103,10 @@ test "the image of an FCM message is an http or https URL" {
 }
 
 test "data names that Google keeps are refused" {
-    for name in ["from", "message_type", "gcm", "google", "google.x", "googlex", "gcm.notification.title"] {
+    for name in ["from", "message_type", "gcm", "google", "google.x", "googlex", "gcm.", "gcm.x", "gcm.notification.title"] {
         assert message_test_refused(message_test_data(name)) == .Some(.DataNameReserved { at: 0 })
     }
-    for name in ["goo", "From", "Google", "gcm.x", "collapse_key"] {
+    for name in ["goo", "From", "Google", "gcmx", "collapse_key"] {
         assert message_test_refused(message_test_data(name)).is_none()
     }
 }

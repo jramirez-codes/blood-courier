@@ -49,7 +49,7 @@ pub enum Invalid {
     Image
     /// The name at place `at` in `data` is empty.
     DataNameEmpty { at: u64 }
-    /// The name at place `at` in `data` belongs to Google: `from`, `message_type`, `gcm`, and names that start with `google` or `gcm.notification.`.
+    /// The name at place `at` in `data` belongs to Google: `from`, `message_type`, `gcm`, and names that start with `google` or `gcm.`.
     DataNameReserved { at: u64 }
     /// The name at place `at` in `data` was there before.
     DataNameTwice { at: u64 }
@@ -146,8 +146,10 @@ priv fn message_check_names(data: [(str, str)]) fails { Invalid } {
     for at in 0..data.len() {
         let name: view str = data[at].0
         if name.is_empty() { fail Invalid.DataNameEmpty { at } }
+        // Google's pages differ: one reserves what starts with "google." and "gcm.", another everything "prefixed by google". This takes the
+        // widest reading, because FCM refuses the whole message for one such name.
         let taken = name == "from" || name == "message_type" || name == "gcm"
-        if taken || name.starts_with("google") || name.starts_with("gcm.notification.") {
+        if taken || name.starts_with("google") || name.starts_with("gcm.") {
             fail Invalid.DataNameReserved { at }
         }
         if !seen.insert(name.to_owned()) { fail Invalid.DataNameTwice { at } }

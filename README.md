@@ -354,7 +354,7 @@ For FCM, if:
 - an image, channel, sound or click action comes without a title or body,
 - the image is not an http or https URL of visible ASCII characters,
 - a name in `data` is empty, used twice, or one of Google's: `from`, `message_type`, `gcm`, or one that starts with `google` or
-  `gcm.notification.`,
+  `gcm.`,
 - the time to live is longer than 28 days,
 - the analytics label is longer than 50 characters, or has others than letters, digits, `-`, `_`, `.`, `~` and `%`,
 - the title, body, image and the names and values of `data` are together larger than 4096 bytes.
