@@ -464,3 +464,19 @@ test "one id for two devices, and no device at all" {
         }
     }
 }
+
+test "SETTINGS in two parts on a later connection: only one request goes out there too" {
+    provide { tls.Disabled } {
+        provide { Local } {
+            // The same server as above, which closes each connection after one answer.
+            let settings: Vec<u8> = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1]
+            let later = settings[5..].to_vec()
+            for byte in [0u8, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0] { later.push(byte) }
+            for byte in raw_answer(b"\x88") { later.push(byte) }
+            let (results, _, sent) = talk_raw_each(settings[0..5].to_vec(), later, 0, Timing {}, [Round { devices: devices(3) }])?
+            assert sent.len() == 3
+            for bytes in sent { assert count_headers(bytes) == 1 }
+            assert all_sent(results[0]) && results[0].len() == 3
+        }
+    }
+}
