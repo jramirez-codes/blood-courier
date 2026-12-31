@@ -132,7 +132,7 @@ pub fn main() -> u8 fails { std.sys.IoError, tls.Error, courier_apns.SetupError,
 |---|---|---|
 | `.Sent` | Apple accepted it. That doesn't say that the device got it. | Nothing. |
 | `.DeviceGone { since_ms }` | The app is gone from the device, or the token was replaced. | Delete the token, unless the device registered it again after `since_ms`: compare the two times. |
-| `.TryLater { why, after_s }` | Not delivered, and trying later can work. | Send it again later, after `after_s` seconds if Apple said so. |
+| `.TryLater { why, after_s }` | Not delivered, and trying later can work: Apple answered 429, 5xx or `IdleTimeout`, there was no connection, or the time was up before it was sent. | Send it again later, after `after_s` seconds if Apple said so. |
 | `.Refused { status, reason }` | Apple refused it, and will refuse it again. | Fix what `reason` names. |
 | `.NotAToken` | Never sent: the text can't be a device token. | Delete it, and check where it came from. |
 | `.Unconfirmed { why }` | It was sent, and no answer came that can be understood. **It may have been delivered.** | Decide for yourself: sending again can show it twice. The library never does it by itself. |

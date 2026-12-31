@@ -44,7 +44,7 @@ pub enum Reason {
 /// Why it is worth trying again later. In each case the notification was not delivered.
 @derive(Eq, Show)
 pub enum Later {
-    /// Apple answered with 429 or 5xx.
+    /// Apple answered with 429 or 5xx, or with the reason `IdleTimeout`: it closed a connection that was idle too long.
     Answered { status: u16, reason: Reason }
     /// There was no connection. `detail` says what failed.
     NoConnection { detail: str }
@@ -128,7 +128,7 @@ pub fn read_answer(status: u16, body: [u8], after_s: Option<u64>) -> Outcome {
     if status < 300 || status > 599 { return .Unconfirmed(.BrokenAnswer) }
     let said = try { read_body(body)? } catch { std.json.Bad { .. } => unreadable_body() }
     if status == 410 { return .DeviceGone { since_ms: said.since_ms } }
-    if status == 429 || status >= 500 { return .TryLater { why: .Answered { status, reason: said.reason.clone() }, after_s } }
+    if status == 429 || status >= 500 || said.reason is .IdleTimeout { return .TryLater { why: .Answered { status, reason: said.reason.clone() }, after_s } }
     .Refused { status, reason: said.reason.clone() }
 }
 
