@@ -36,37 +36,29 @@ pub fn Signer.open(p8: [u8], key_id: str, team_id: str) -> Signer fails { SetupE
 }
 
 /// The provider token to send now: the same one until it is `courier.apns.TOKEN_RENEW_AGE_S` old, then a new one.
-pub fn Signer.current(mut s: Signer) -> str needs { std.sys.Clock } {
-    if s.token.is_empty() || token_age_s(s) >= courier.apns.TOKEN_RENEW_AGE_S {
-        let _ = renew(mut s)
+pub fn Signer.current(mut s: Signer) -> str needs { std.sys.Clock } { current_at(mut s, courier_wire.clock()) }
+
+priv fn current_at(mut s: Signer, now: courier_wire.Now) -> str {
+    if s.token.is_empty() || token_age_s(s, now) >= courier.apns.TOKEN_RENEW_AGE_S {
+        let _ = renew(mut s, now)
     }
     s.token.clone()
 }
 
 /// The token's age by the clock that says more. A computer that slept can stop the first one, and the wall clock can be set back.
-priv fn token_age_s(s: Signer) -> u64 needs { std.sys.Clock } {
-    let now = std.sys.Clock.now()
-    let wall = wall_s()
-    let steady: u64 = if now > s.made_ns { (now - s.made_ns) / 1_000_000_000 } else { 0 }
-    let by_wall: u64 = if wall > s.made_s { wall - s.made_s } else { 0 }
+priv fn token_age_s(s: Signer, now: courier_wire.Now) -> u64 {
+    let steady: u64 = if now.ns > s.made_ns { (now.ns - s.made_ns) / 1_000_000_000 } else { 0 }
+    let by_wall: u64 = if now.wall_s > s.made_s { now.wall_s - s.made_s } else { 0 }
     std.num.max(steady, by_wall)
 }
 
-/// Seconds since 1970, or 0 for a wall clock set before that.
-priv fn wall_s() -> u64 needs { std.sys.Clock } {
-    let ns = std.sys.Clock.wall().ns
-    if ns > 0 { ns.to_u64() / 1_000_000_000 } else { 0 }
-}
-
 /// Makes a new token and keeps it. False, and the old one stays, if none could be made.
-priv fn renew(mut s: Signer) -> bool needs { std.sys.Clock } {
-    let made_ns = std.sys.Clock.now()
-    let made_s = wall_s()
-    let token = sign_token(s.secret, s.key_id, s.team_id, made_s)
+priv fn renew(mut s: Signer, now: courier_wire.Now) -> bool {
+    let token = sign_token(s.secret, s.key_id, s.team_id, now.wall_s)
     if token.is_empty() { return false }
     s.token = token
-    s.made_ns = made_ns
-    s.made_s = made_s
+    s.made_ns = now.ns
+    s.made_s = now.wall_s
     true
 }
 
@@ -83,10 +75,12 @@ priv fn sign_token(secret: tls.Secret32, key_id: str, team_id: str, issued_at: u
 
 /// Call it when Apple answered `ExpiredProviderToken` to `refused`. True if there is a newer token to try with: `refused` is no
 /// longer the current one, or it was at least `courier.apns.TOKEN_MIN_AGE_S` old and is now replaced.
-pub fn Signer.renew_expired(mut s: Signer, refused: str) -> bool needs { std.sys.Clock } {
+pub fn Signer.renew_expired(mut s: Signer, refused: str) -> bool needs { std.sys.Clock } { renew_expired_at(mut s, refused, courier_wire.clock()) }
+
+priv fn renew_expired_at(mut s: Signer, refused: str, now: courier_wire.Now) -> bool {
     if s.token != refused { return true }
-    if !s.token.is_empty() && token_age_s(s) < courier.apns.TOKEN_MIN_AGE_S { return false }
-    renew(mut s)
+    if !s.token.is_empty() && token_age_s(s, now) < courier.apns.TOKEN_MIN_AGE_S { return false }
+    renew(mut s, now)
 }
 
 /// Wipes the key.

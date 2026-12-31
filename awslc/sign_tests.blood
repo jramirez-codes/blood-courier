@@ -1,0 +1,180 @@
+namespace courier_awslc
+
+// Keys made with openssl for these tests. They protect nothing.
+priv const KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCrL8bm4g7WWzLj
+    kpZR12UHs8dHkLWH+B3encRNX5mTvezhZlZVOYzNJX0O6WqBPRaBrmK6PSgz5rgw
+    QgQvhKfVgpXvilllvXlM9enK/QuvGs21X0nPJKun1BEXiyqS9ukx4lb5tOcqP6nt
+    sQzOWuZcDTX1dOBlw7UOsPcpZNSPVgD9T/PJymKKeQuXdcKxWnpWxFIBAf9Ocdiu
+    7YIxtDRzGl4iES3pvQohvtVaXllCrcYODcjz+Ap9+64rYwtNUc0CYPcisWpHX2QV
+    yf1tBBE5UX2lShW77Z58E8WdtFbl4qsb6TC5GC2LwqAzvRtJXIAFhqTjTAcUOvyK
+    ydRzckIrAgMBAAECggEAEQcQEvrXvKUBU1dLN3nO4AIXEjxyf24D0+xqexhwHMeE
+    A/RGJcpd1zFhlqBLdUPVH3IapOlyEcjjIlMMD96d7nluSOTrOS5XHft0qrnFNeuF
+    xwLi7cVOg8OZgveB9Rtf8mklUJzuGirkpV16kh4YPX4c6LzxmH3BM+RmDrUrsClq
+    VEI6w7Ky/FuB3cKgZCh6WCw2f7YL/SLP2T1OPzHroGpFUGntKOdNjM5IkGd1as+Q
+    EqL1MxMNCgooMHxSTzccq+aY6lyhm0FypdOr8ssnf+H0SBCWVYXRdXd/Q5zRNrdI
+    xW7xHu+6GOPbLKHSV/HRR6RFglC7E5nbC3q4PGHh9QKBgQDvrXtwamCKPsVhZFOp
+    uOrsbO9htoX4TYkvttfNT8qnYPQSmQB6ZDnIVh8dH2VZZl+ZGiS897x8FVuLhLr1
+    raHRi7dNjOsKhDalGQFEqg9L+qRtGDTtfsd4QBmc9jrpzzflNQlQi2aVvIqlRl+i
+    5HolVACMzWldPZMceAD6oeHAJQKBgQC22Dp/pRMlt0cp8ZwvQjEHToUbfeoVIkVL
+    QqQVYJ6fbg9564wKn9a3RRNTMuN1ulmYSrDtvtet9z4xAxEkWVEzNT11eWm46wlb
+    /pj9hQP08BPIvl9owatD3bPmmKqAeVQdrTx3t2BulWTqpLN+dsxn+aLY9fSRkbZB
+    emI7+NgADwKBgQDH5EXo8a9mXQe9PDFSgbjcSdY0BkghWHkr5DCDOSLpCcFFqXlu
+    mhxe6wS0AzVBpFHinJ07RNpcGmvpJl/O+mrVGtNbyEVW1gHFG9+k5rgvQ/DSU7gA
+    wxWVQtCZyfpEeeBCN0N3e2upQj/Xq6OjdS4x56c1xzMy4mHJAoS+gziGSQKBgQCu
+    FkXsToFigZQSDWaFYGJJ8KqvOD1tjcmoFHUhnXKpnSLDFE+rte+7Yts5ddQ3vQud
+    AlBerDux+RuPkrn5f8jeFqzDcqwEUlQA8PE9QC46QXK0yP0SQoMMBMRKo8SCugIq
+    l0xhN4lrAHarKdF0cSvBO1+fbt5C0xdSVHG/Y/hUZQKBgHYtgb/fCTZ4zw0v7jxE
+    VIraAIo74NHmXuNg66Ru1CQYkqv4FexBX3lW/hRUAPw8GKht1IC52axx/doTqAFG
+    QE24XUINVjQnqpRw27Rq5EccdYVjGjqs1WiSGlV5jiwsxKM8VSznihEiML36agqP
+    VxFUbh6Cj5EJ1oi04hKX1EBB
+    -----END PRIVATE KEY-----
+    """
+// The same key in the older form PKCS#1, and twice with a password.
+priv const KEY_PKCS1: str = """
+    -----BEGIN RSA PRIVATE KEY-----
+    MIIEpAIBAAKCAQEAqy/G5uIO1lsy45KWUddlB7PHR5C1h/gd3p3ETV+Zk73s4WZW
+    VTmMzSV9DulqgT0Wga5iuj0oM+a4MEIEL4Sn1YKV74pZZb15TPXpyv0LrxrNtV9J
+    zySrp9QRF4sqkvbpMeJW+bTnKj+p7bEMzlrmXA019XTgZcO1DrD3KWTUj1YA/U/z
+    ycpiinkLl3XCsVp6VsRSAQH/TnHYru2CMbQ0cxpeIhEt6b0KIb7VWl5ZQq3GDg3I
+    8/gKffuuK2MLTVHNAmD3IrFqR19kFcn9bQQROVF9pUoVu+2efBPFnbRW5eKrG+kw
+    uRgti8KgM70bSVyABYak40wHFDr8isnUc3JCKwIDAQABAoIBABEHEBL617ylAVNX
+    Szd5zuACFxI8cn9uA9PsansYcBzHhAP0RiXKXdcxYZagS3VD1R9yGqTpchHI4yJT
+    DA/ene55bkjk6zkuVx37dKq5xTXrhccC4u3FToPDmYL3gfUbX/JpJVCc7hoq5KVd
+    epIeGD1+HOi88Zh9wTPkZg61K7ApalRCOsOysvxbgd3CoGQoelgsNn+2C/0iz9k9
+    Tj8x66BqRVBp7SjnTYzOSJBndWrPkBKi9TMTDQoKKDB8Uk83HKvmmOpcoZtBcqXT
+    q/LLJ3/h9EgQllWF0XV3f0Oc0Ta3SMVu8R7vuhjj2yyh0lfx0UekRYJQuxOZ2wt6
+    uDxh4fUCgYEA7617cGpgij7FYWRTqbjq7GzvYbaF+E2JL7bXzU/Kp2D0EpkAemQ5
+    yFYfHR9lWWZfmRokvPe8fBVbi4S69a2h0Yu3TYzrCoQ2pRkBRKoPS/qkbRg07X7H
+    eEAZnPY66c835TUJUItmlbyKpUZfouR6JVQAjM1pXT2THHgA+qHhwCUCgYEAttg6
+    f6UTJbdHKfGcL0IxB06FG33qFSJFS0KkFWCen24PeeuMCp/Wt0UTUzLjdbpZmEqw
+    7b7Xrfc+MQMRJFlRMzU9dXlpuOsJW/6Y/YUD9PATyL5faMGrQ92z5piqgHlUHa08
+    d7dgbpVk6qSzfnbMZ/mi2PX0kZG2QXpiO/jYAA8CgYEAx+RF6PGvZl0HvTwxUoG4
+    3EnWNAZIIVh5K+Qwgzki6QnBRal5bpocXusEtAM1QaRR4pydO0TaXBpr6SZfzvpq
+    1RrTW8hFVtYBxRvfpOa4L0Pw0lO4AMMVlULQmcn6RHngQjdDd3trqUI/16ujo3Uu
+    MeenNcczMuJhyQKEvoM4hkkCgYEArhZF7E6BYoGUEg1mhWBiSfCqrzg9bY3JqBR1
+    IZ1yqZ0iwxRPq7Xvu2LbOXXUN70LnQJQXqw7sfkbj5K5+X/I3hasw3KsBFJUAPDx
+    PUAuOkFytMj9EkKDDATESqPEgroCKpdMYTeJawB2qynRdHErwTtfn27eQtMXUlRx
+    v2P4VGUCgYB2LYG/3wk2eM8NL+48RFSK2gCKO+DR5l7jYOukbtQkGJKr+BXsQV95
+    Vv4UVAD8PBiobdSAudmscf3aE6gBRkBNuF1CDVY0J6qUcNu0auRHHHWFYxo6rNVo
+    khpVeY4sLMSjPFUs54oRIjC9+moKj1cRVG4ego+RCdaItOISl9RAQQ==
+    -----END RSA PRIVATE KEY-----
+    """
+priv const KEY_ENCRYPTED: str = """
+    -----BEGIN ENCRYPTED PRIVATE KEY-----
+    MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQhQUY+Ok2cAyGZObK
+    pjUEOwICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEJ6+M3v9QVye3sdp
+    IFG2tIoEggTQFSnnbiG9HW7nAO8USphYTKf+OXCxERXY0H3yHptTLMvam6S3WrFd
+    PwsWiUcrMpGzAjoaGtV1tRI6yUYkWMh1QfuYrn7+rr3chTGstjFzxnvf6VR2MC7S
+    DnpYraQzlXtVUMZGeKYdSY9AoKRPLqibU1hw66EfhBCGOdSbnBfqOlnp/mbrYn/w
+    hzcgcNl/q3a7KouDwiu2X2fdrj1Bv/G/S2r+wmDyWFYLKYQs2EjLbbtHYtWm1jgw
+    S3HZEL3FhXww19bCWpt85J3p0kSrgXT5TXhjKa+120YzTEWT9gY1NhiA+hFLKNBc
+    3AO9/aJWIwiCbpKSUt5Z90LrCUBhc27hbAR5bYXYD1i9jXielj0G9jBJ9UNANoJp
+    rFVbxGDWJepyr5IDkggFUFRJUdYt8xyTQWyEKsj/xwxNm6UvjZUZ1Mixt34a78m4
+    ipITsz41iAmXrROHdLYgmqvmqS2pB60sWwPoblkYiurmZ0KDXJIeOG2/MERrh8sm
+    qGEg4YoHxHIkk/4GEWdPx4nVwa07v8SnDVNGYMmEL8M2NLIs5w0KSjN4ji2defqr
+    wt+n0sExTC9l06jscNf+QwrrDeGBPWdJchy5orRuqHFdLF4it/bNG7Wda7nw/7Fr
+    ehajgzNSFkZMvXpSYM7BNNnLR2aZHXwXlFiIR8oFtlVeAHEprV6lbm/TpABH+s2T
+    X3nf0gUgpyXQUvbQUfRtuY2KKRnWi86tYjpM5HDvOau/T2ziKgfhcyFVQ2+EC9N9
+    1lMqeBzc1AsEgmhHIeXGxZVCaUsbhvn2WcKKBpWiz0Nfx+qegAUF+uKbPaSpF5tD
+    XSMqOfwLO1CTJBx2qiSWqQ8mQrnNzJNANWo9zFRQROifiasuM3sPH4StpfEdUWQh
+    oEQLiM2qOJ8Tq53FvY6b7TtrNdzjYiXKViY0nHXh3qp/QF34NHqjJ75eO8LSUt1o
+    tdMTMfxDFgiddgIQM7RUG3RNUNebB54vQBa+2Y38ix7MUnGKsclIGdRHd6Ofqvfq
+    e3QQrtfWkLABGMwYaiGjH9nrP6rnWglIRiUiIpiwMR8FYOcZW5x9vSUQ579g+IPP
+    c5DBx2zshVV43US/XDJeNFgkmTlcpnqJa7IlaDs5sYtrp/AVaxgcPy6LAnY74iVH
+    8fHS32j39Ka0ou75N+DRWv+aMD7q7iE2f4+rQTpd6zkZnPr6+DksrrMdyDb1Q8F/
+    zwKnVCYfWt3j120i2omyQFTmIMK/Gz7ZAAP8Gg8vrNAowRUIy0Iq09oG/M0UrKpK
+    cXqglcCTlkb586iZWmUHO58lCzEbOcufHSg5R3INc1KFugsLXwARVztP0VwT+vMq
+    po05fIwaVfjvkBlWg7WT5q9BGpXWPl3Mfm9wgPbE511bLv9511qrBig1mGXoiuzw
+    hZqXqdCMwojUGWhYVSU5bkLJ7EVPkGGB3a8cnhOmjoutIPdGtRF0u5OZPM8vjIFz
+    RAP51+QJYMMYMns5FjWyAPe+5U10LLBp53OuHIEmYpueGeXONKtbaJyYaCRnMG7K
+    fE8x1xvdycSevDgv+OvuAQtNEOCytZ1ALIUIKJVxg4NaYgPMdEcqAtq24raDRtMu
+    mAvTv7clZN8Tm24GXD7ZhWW5O/EYG3jS/UGtx72WXQ8vJhswHDXqNxs=
+    -----END ENCRYPTED PRIVATE KEY-----
+    """
+priv const KEY_PKCS1_ENCRYPTED: str = """
+    -----BEGIN RSA PRIVATE KEY-----
+    Proc-Type: 4,ENCRYPTED
+    DEK-Info: AES-256-CBC,2EE230A6EFAEF646C7E865150B611265
+
+    2R20QS2z/ZOuM5CLFXKIxsqVITAcuQvaZgYcVy/i3lK5+5+E6tlb8rcCl+unb0ep
+    oBH93xQf75++ZVbCnK/pj5htMtBgNO1gzF90rRJ7fPlHPFGsBZF3coXCtd7TvroS
+    EvXbKksbQCC696Y9UWrE/1DThF3lkG9k39H147472FpItqxkZxjOMU0NlHcN5Xv6
+    izk9q+AP2HXSt9oq+uFwaOlcv7F5888jvJqYRoKDPT7b32f0jIdAkKbaPLSequ6j
+    v+pu/kkoYiFFxTj5rl+mNwWzoVTcXPcbaILS3YdxxtGMNwbv698c+onCDl9ynf+s
+    pzXbWtxyfTmMO9QK0WF1VJhKcDgPuHLseLi2bgQAdZoxqJhrLrGut6XlhXIZL/vP
+    ihsRyj0+Sqz6Jwz0MXB7tPaNAxLRLDNeqIdw7M8aLEv6SDSj/5OoK1J8YtfW3hjs
+    z1MRBYjJ02CbLYiPWegCyktP678lOkb0RyWZf2qqwFWsg8ZawZbfdRO1yDTIBwUY
+    zYzUNv90LI+VBrMAxvTI2ZKbURHDi3/fhRBh78uvRfLDhpUUrhQ0AqHVNme6EAiG
+    554q+aZbTJVwyW75PbUrFk2bfNBBLkEsohsis37DYBd2I9suwAHStz8tafMsb2+b
+    8EC6M2Fq+w6YgyNmPyMdYzU5howpBNLuZnc7EcOa9kHyIL+Od3v0NCdWOFLYu0Si
+    UPNoKdcIFrhge8rHo5VLy4XJVKBEU9uBFFvA7LGdVRh7Szp2xdG+i+XIoir2deD1
+    dMyD3T9E0y0XuumOgIx7ZF2NfHBW9I8f8cxkC4OVJVp4aRtred+XRsR+t/TvcgzZ
+    s4uFAylWGc3Z/h1IWg/yegjSBC4yHQ273t2v2pvTGloMfVcjsh0Vol+CJAPPEPQs
+    83CdhvEASVJ+q+Y8iJhS7PdgJl/IbawJk4mAMhYAmFm+fIAQasu1NadQy4M4BBpG
+    bivdJ4y4Kpk9qjmo4TwpEd83q00gJTn0KFCk8W4rCX/Tl1YCGUiN1ZTlgiAWcXbJ
+    bDYl+1v+Qc1NuEznLlwwehAjBvtdUf22lBjbD/bOxY+Zi0R9EsMer5EM9EGipYds
+    DOKvUu6AQnxA3/Cmjx4kQ++bLz60okaDWwgQGqEAWxM7hb8Gdy3boKr4s0ugLizq
+    dcKTIZ3nJFsNTahsFZGOAE1dj2kHub//Kp456I1O4mxPY8t7zXnadUiOeuJuAfEG
+    HNwYzTHmIXztoQ7qNBBpQyjINd0UumWgJqIuJuBY8VMlFGNKqf5I0pHy0DQp7OBl
+    4ssevRK1iGBFXxl57Z3Ldl958DPpNT3RKiiDwsFHljGFVgueLg53ZN19XGTf/40C
+    KmnqdUiKDErJksYheiR68N8NONjG4mEsjXsUSyYjgchswW3Qi5fL7uEZeW27rKjl
+    fM1h77ctqIG6SOJSChE49k9JNVOP9yNkDo19vPdLf89aPHbg0qa1R/Ha8dXsSuUq
+    Wpo2JRJRHhwU3Y7wIIl0WLgs7pZy+nuAoYtw4pQ9N9eosAXdkgduSsOKapJnOvoR
+    vvk47TIW4SSnxy06h4NtSndNJQkv8NlFvhb9S0hIBvC2rh0WjdUgbjPZhgI9hcpu
+    -----END RSA PRIVATE KEY-----
+    """
+// openssl dgst -sha256 -sign, over "header.claims".
+priv const SIGNATURE: str = "8e723d9a992c1090afd4f281a4e49754669de53414b68b709d22adabf13be26d1b028c3848c8afb3f00e5fe174461dc489b7015912392eefeaa6927aaa369eee789ad1a62eb119594d77e28f77725ea56dc488e44c64c89fc5e08d649d3a67712dcd8533fc8f76743eeb6107d418d81486707ced78d301629e8abffebbbd5648d4a0758bfecf04253bae14eaaa7d97250d3e1f9a72c91eadd13260bb7b3cefe26ff1fb34ff2d0d09ce1bc8085d0e47cbee98d4c0cb23f774ec4197b4c1d682dd281c2ca741c224e25bd12eb780eda3abf54c94362d8a7a113b9750b714c9b5d0a4a3cd3480c71ea1e762763dfda9c2d7fe41644d24851e8442cb0b06f2b3c0a6"
+
+/// The signature in hexadecimal digits, or empty.
+priv fn hex_of(key: str, text: str) -> str needs { courier.fcm.Rs256 } {
+    let signature = (try courier.fcm.Rs256.sign(std.bytes.of_str(key), std.bytes.of_str(text))).ok() ?? []
+    std.enc.hex_str(signature)
+}
+
+test "the signature is the one that openssl makes" {
+    provide { Sys, Live } {
+        assert hex_of(KEY, "header.claims") == SIGNATURE
+        assert hex_of(KEY_PKCS1, "header.claims") == SIGNATURE
+        assert hex_of(KEY, "header.claimt") != SIGNATURE
+    }
+}
+
+test "tls.rsa_pkcs1_verify accepts the signature, and not for another text" {
+    provide { Sys, Live } {
+        let signature = courier.fcm.Rs256.sign(std.bytes.of_str(KEY), std.bytes.of_str("some text"))?
+        let key = tls.ServerKey.from_pem(std.bytes.of_str(KEY))?
+        defer tls.ServerKey.wipe(move key)
+        // Two bytes with the length of n, then n, then e in 8 bytes.
+        let parts = tls.ServerKey.expose_secret(key)
+        let len = parts[0].to_u64() * 256 + parts[1].to_u64()
+        let n = parts[2..2 + len].to_vec()
+        let e: Vec<u8> = [1, 0, 1]
+        assert (try tls.rsa_pkcs1_verify(n, e, .Sha256, std.crypto.sha256(std.bytes.of_str("some text")), signature)).is_ok()
+        assert (try tls.rsa_pkcs1_verify(n, e, .Sha256, std.crypto.sha256(std.bytes.of_str("other text")), signature)).is_err()
+    }
+}
+
+test "what is not an RSA key without a password can't sign, and never asks" {
+    provide { Sys, Live } {
+        let cut = KEY[..KEY.len() / 2]
+        for key in ["", "no key", KEY_ENCRYPTED, KEY_PKCS1_ENCRYPTED, cut] {
+            assert hex_of(key, "text").is_empty()
+        }
+    }
+}
+
+test "after a bad key a good one signs" {
+    provide { Sys, Live } {
+        for _ in 0..50 {
+            assert hex_of("no key", "header.claims").is_empty()
+            assert hex_of(KEY, "header.claims") == SIGNATURE
+        }
+    }
+}
+
+test "without a signer nothing is signed" {
+    provide { courier.fcm.Rs256.None } { assert hex_of(KEY, "text").is_empty() }
+}

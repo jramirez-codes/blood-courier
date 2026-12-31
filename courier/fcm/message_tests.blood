@@ -1,0 +1,182 @@
+namespace courier.fcm
+
+priv fn message_test_refused(m: Message) -> Option<Invalid> { (try m.prepare()).err() }
+
+priv fn message_test_fields(m: Message) -> str fails { Invalid, std.Malformed } {
+    std.text.from_utf8(m.prepare()?.fields.clone())?
+}
+
+priv fn message_test_body(m: Message, token: str) -> str fails { Invalid, std.Malformed } {
+    std.text.from_utf8(m.prepare()?.body_for(token))?
+}
+
+priv fn message_test_long(length: u64) -> str {
+    let out = ""
+    for _ in 0..length { out.push("a") }
+    out
+}
+
+priv fn message_test_data(name: str) -> Message { Message { data: [(name.clone(), "v")] } }
+
+priv fn message_test_taken(token: str) -> bool {
+    (try device_token(token)) is .Ok(kept) && kept == token
+}
+
+priv fn message_test_token_refused(token: str) -> bool {
+    (try device_token(token)).err() is .Some(why) && why == .DeviceToken
+}
+
+// The token in the body and the body of the notification, read back from the JSON.
+priv fn message_test_reads_back(body: [u8], token: str, title: str) -> bool fails { std.json.Bad } {
+    let message = std.json.Cursor.new(body).field("message")?
+    message.field("token")?.as_str()? == token && message.field("notification")?.field("title")?.as_str()? == title
+}
+
+priv fn message_test_everything() -> Message {
+    Message {
+        title: "T",
+        body: "B",
+        image: "https://example.com/a.png",
+        data: [("k", "v"), ("collapse_key", "w")],
+        priority: .Some(.High),
+        ttl_s: .Some(60),
+        collapse_key: "c",
+        channel_id: "news",
+        sound: "default",
+        click_action: "OPEN",
+        analytics_label: "l-1",
+    }
+}
+
+test "an FCM message with only a title" {
+    let m = Message { title: "Hi" }
+    assert message_test_fields(m)? == r#""notification":{"title":"Hi"}"#
+    assert message_test_body(m, "abc")? == r#"{"message":{"token":"abc","notification":{"title":"Hi"}}}"#
+}
+
+test "an FCM message with everything set" {
+    let shown = r#""notification":{"title":"T","body":"B","image":"https://example.com/a.png"}"#
+    let data = r#""data":{"k":"v","collapse_key":"w"}"#
+    let android = r#""android":{"collapse_key":"c","priority":"HIGH","ttl":"60s","#
+    let inner = r#""notification":{"channel_id":"news","sound":"default","click_action":"OPEN"}}"#
+    let options = r#""fcm_options":{"analytics_label":"l-1"}"#
+    let want = "{\"message\":{\"token\":\"abc\",$shown,$data,$android$inner,$options}}"
+    assert message_test_body(message_test_everything(), "abc")? == want
+}
+
+test "an FCM message with only data" {
+    let m = Message { data: [("a", "1"), ("b", "")] }
+    assert message_test_body(m, "abc")? == r#"{"message":{"token":"abc","data":{"a":"1","b":""}}}"#
+}
+
+test "the android part of an FCM message holds only what is set" {
+    assert message_test_fields(Message { body: "B", priority: .Some(.Normal) })? ==
+        r#""notification":{"body":"B"},"android":{"priority":"NORMAL"}"#
+    assert message_test_fields(Message { body: "B", ttl_s: .Some(0) })? == r#""notification":{"body":"B"},"android":{"ttl":"0s"}"#
+    assert message_test_fields(Message { body: "B", sound: "default" })? ==
+        r#""notification":{"body":"B"},"android":{"notification":{"sound":"default"}}"#
+}
+
+test "text in an FCM message is escaped" {
+    let title = "say \"hi\"\n\\ 😀"
+    let m = Message { title: title.clone(), data: [("q\"", "a\\b\n😀")] }
+    let want = r#"{"message":{"token":"a\"b","notification":{"title":"say \"hi\"\n\\ 😀"},"data":{"q\"":"a\\b\n😀"}}}"#
+    assert message_test_body(m, "a\"b")? == want
+    assert message_test_reads_back(want, "a\"b", title)?
+}
+
+test "an FCM message with nothing to send or show is refused" {
+    assert message_test_refused(Message {}) == .Some(.Empty)
+    assert message_test_refused(Message { collapse_key: "c", analytics_label: "l", ttl_s: .Some(1) }) == .Some(.Empty)
+    assert message_test_refused(Message { image: "https://x" }) == .Some(.NothingToShow)
+    assert message_test_refused(Message { channel_id: "c" }) == .Some(.NothingToShow)
+    assert message_test_refused(Message { sound: "default", data: [("a", "1")] }) == .Some(.NothingToShow)
+    assert message_test_refused(Message { click_action: "OPEN" }) == .Some(.NothingToShow)
+}
+
+test "the image of an FCM message is an http or https URL" {
+    assert message_test_refused(Message { title: "T", image: "http://x" }).is_none()
+    assert message_test_refused(Message { title: "T", image: "https://x" }).is_none()
+    for image in ["http://", "https://", "ftp://x", "HTTP://x", "x", "https://a b", "https://é", "https://a\n"] {
+        assert message_test_refused(Message { title: "T", image: image.clone() }) == .Some(.Image)
+    }
+}
+
+test "data names that Google keeps are refused" {
+    for name in ["from", "message_type", "gcm", "google", "google.x", "googlex", "gcm.", "gcm.x", "gcm.notification.title"] {
+        assert message_test_refused(message_test_data(name)) == .Some(.DataNameReserved { at: 0 })
+    }
+    for name in ["goo", "From", "Google", "gcmx", "collapse_key"] {
+        assert message_test_refused(message_test_data(name)).is_none()
+    }
+}
+
+test "a bad data name is named by its place" {
+    assert message_test_refused(message_test_data("")) == .Some(.DataNameEmpty { at: 0 })
+    assert message_test_refused(Message { data: [("a", "1"), ("", "2")] }) == .Some(.DataNameEmpty { at: 1 })
+    assert message_test_refused(Message { data: [("a", "1"), ("b", "2"), ("from", "3")] }) == .Some(.DataNameReserved { at: 2 })
+    assert message_test_refused(Message { data: [("a", "1"), ("b", "2"), ("a", "3")] }) == .Some(.DataNameTwice { at: 2 })
+}
+
+test "the time to live of an FCM message is at most 28 days" {
+    assert message_test_refused(Message { title: "T", ttl_s: .Some(2_419_200) }).is_none()
+    assert message_test_refused(Message { title: "T", ttl_s: .Some(2_419_201) }) == .Some(.TtlTooLong { seconds: 2_419_201 })
+}
+
+test "the analytics label is short and plain" {
+    assert message_test_refused(Message { title: "T", analytics_label: "AZaz09-_.~%" }).is_none()
+    assert message_test_refused(Message { title: "T", analytics_label: message_test_long(50) }).is_none()
+    assert message_test_refused(Message { title: "T", analytics_label: message_test_long(51) }) == .Some(.AnalyticsLabel)
+    assert message_test_refused(Message { title: "T", analytics_label: "a b" }) == .Some(.AnalyticsLabel)
+    assert message_test_refused(Message { title: "T", analytics_label: "é" }) == .Some(.AnalyticsLabel)
+}
+
+test "the texts and data of an FCM message are at most 4096 bytes" {
+    assert message_test_refused(Message { title: message_test_long(4096) }).is_none()
+    assert message_test_refused(Message { title: message_test_long(4097) }) == .Some(.TooLarge { bytes: 4097, max: 4096 })
+    assert message_test_refused(Message { data: [("n", message_test_long(4095))] }).is_none()
+    let split = Message { title: "t", body: "b", image: "http://x", data: [("n", message_test_long(4086))] }
+    assert message_test_refused(split) == .Some(.TooLarge { bytes: 4097, max: 4096 })
+}
+
+test "the first thing wrong with an FCM message is the one named" {
+    assert message_test_refused(Message { title: "T", image: "x", data: [("", "v")] }) == .Some(.Image)
+    assert message_test_refused(Message { data: [("from", "v")], ttl_s: .Some(9_000_000) }) == .Some(.DataNameReserved { at: 0 })
+    assert message_test_refused(Message { title: "T", ttl_s: .Some(9_000_000), analytics_label: " " }) ==
+        .Some(.TtlTooLong { seconds: 9_000_000 })
+    assert message_test_refused(Message { title: message_test_long(5000), analytics_label: " " }) == .Some(.AnalyticsLabel)
+}
+
+test "a device token of FCM is 32 to 4096 visible characters" {
+    assert message_test_taken(message_test_long(32))
+    assert message_test_taken(message_test_long(4096))
+    assert message_test_taken("fake-Token_0123456789:APA91b-fake!~")
+    assert message_test_token_refused(message_test_long(31))
+    assert message_test_token_refused(message_test_long(4097))
+    for odd in [" ", "\"", "\\", "\n", "é"] {
+        let token = message_test_long(40)
+        token.push(odd)
+        assert message_test_token_refused(token)
+    }
+}
+
+test "every reason to refuse an FCM message says what to do" {
+    let reasons: Vec<Invalid> = [
+        .Empty,
+        .NothingToShow,
+        .Image,
+        .DataNameEmpty { at: 1 },
+        .DataNameReserved { at: 2 },
+        .DataNameTwice { at: 3 },
+        .TtlTooLong { seconds: 9 },
+        .AnalyticsLabel,
+        .TooLarge { bytes: 5000, max: 4096 },
+        .DeviceToken,
+    ]
+    for why in reasons {
+        let text = why.text()
+        assert !text.is_empty() && !text.contains("stub")
+    }
+    assert Invalid.text(.DataNameTwice { at: 3 }).contains("entry 3 of data (counted from 0)")
+    assert Invalid.text(.TooLarge { bytes: 5000, max: 4096 }).contains("5000")
+}

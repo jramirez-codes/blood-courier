@@ -1,0 +1,16 @@
+namespace courier.fcm
+
+/// The key could not be used to sign.
+@derive(Copy, Eq, Show)
+pub struct CantSign {}
+
+/// Makes the signature that logs in to Google. `courier_awslc.Live` does it with AWS-LC. Write a layer of your own to keep the key somewhere else.
+pub shareable service Rs256 {
+    /// The RS256 signature (RSASSA-PKCS1-v1_5 with SHA-256) of `text`. `key` is an RSA private key in PEM, without a password.
+    fn sign(key: [u8], text: [u8]) -> Vec<u8> fails { CantSign };
+}
+
+/// For clients that never sign, because they get their access token from somewhere else.
+pub layer Rs256.None: Rs256 {
+    fn sign(key: [u8], text: [u8]) -> Vec<u8> fails { CantSign } { fail CantSign {} }
+}

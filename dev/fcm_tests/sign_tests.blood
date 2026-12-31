@@ -1,0 +1,87 @@
+namespace courier_fcm_tests
+
+// The key below was made with openssl for these tests only. It protects nothing.
+priv const KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDo2d/0i6B/F/Mi
+    XvBcksyVYUhPro+PlOWHMKUbJ8ucanmdH7NPrW8uZNIRhqb/biP21UWGzNOK3l1y
+    SdM2bLDkQHghZ14iN5+94Qdr2KXbvKcRiOvXjfqelAeRCYbHkGpsWAOqc8NtE6VE
+    etVasEZQiSgJ0vRHXgp3C26z7Q43e8a0J48KPv9WYyN2NuuyAef7OcSmUPNFbTSJ
+    6AJZcG3QA5UvUvCuvTsYV0EtgNTNrLOUNwdsB3SqOjJ3X60HmsBtYogWwVIzQm0H
+    VL1J9gWhw+Ir077ujru9gAv26SQE+VBsiqa8xp2cS2bSbpaAI4CMR7AaKs0z9pLB
+    hnTfsz4xAgMBAAECggEACHRMrNja+XJZqhBPYtUTp4LSOM5qOPjbgpaSEBPYUTQO
+    eVV60bRG2qTfebJtYs3RcXdZ4GSUc7DSLMGgcRPuMkNi+TeDE/P4EVFXzyMdFobZ
+    fAoAIiHuDQ7r3Wi+o4VLT+a8L1anrFCvyfY5w+KtkuP/96dYpjS0ZZEdMlwzjXEX
+    0IlTh4MStzC23kJHYnd1thM0zekY2DueKBqYnKZBiVrEv+5DBQxynCZfdC7OukxA
+    OW8Uvq8xfGchuGqkg3GqTeqTWv6yMByx69CiMtiaQDsTlVdbRkxfOmpcrq277ce3
+    SSfUYdwJHfaE7uZPyJGrl4Noq2qvI8gEz1DeNMuWfwKBgQD5g2HzRgrv1frofOJe
+    HGB+JPee2MFbnqP9Vpgw+wns+oDc9SSZ0R7Z/HlC0Bx8FrzhQ8s2h14eyJPiSUUr
+    MK05/4W+L4l9KeIJbDZPRyUXYpRkTuk76nG5VpvUROeud1CMla3V4t3GMx2dnAQt
+    F1078MwSkIxWVT3SkD9C5JM5rwKBgQDu55k46aHTw2MBlHPz3zxfExtgQ2C2HdVi
+    etQ7h4MnojaXci2Xb/4PR4x8gMJwllc1fPuH+bN75xHwejwwY07PQX8NZ9THqbET
+    IXzH5qZshDhjMMkYDy3KNhd4ufnc40glYSbG4RKkF7jMO9KI8dfy0pEPHOthyXTa
+    uuovYZ9eHwKBgQCCjpCOLrRCUoD7bX01KTwERWucHmbufc/pG4p+9px294y+ETeZ
+    lKbEASuiHisJcwxaApMucR56lRFsclJTCyFZG67rmQwkBepUa97vFJb/6YEkC3ZW
+    95GSHRNkurlPvPbU2O0g4ZiRwOVaNuyoe3U5jAH8JM6JzgiPSRMQ+XFf2QKBgDak
+    xokb9yXGlQixeewX7WkZp7NW9fHx1PLXgV+0WS1hjvcI6KCwvv2jseBwWwkBeiUD
+    10x8sq7uZU4Jx2aR8F67bmIUk7iveY8Uo8PdX8eGXpdhez2Di0erI6c7cokxezkB
+    hasLpAXgXyZnsHoeRvSFcSRxyuzs9UtqYVJBFAClAoGAVwc6x9dRxhMEGYHABS0p
+    utHmZbJpY2ub2i2ndpHfD6f83VIDlvWhNNrwygrn8/wP/cB/XFZ6XetLcY3mvVVe
+    0cDyN33G+7ybs+XUGQ8/8uERUb9bHH0kzAo3dTCJEWC8gRBdYy9MR51bzs+zA9GG
+    tANDbRNEATlQuIneOuYSypo=
+    -----END PRIVATE KEY-----
+    """
+/// The modulus of `KEY`, from `openssl rsa -noout -modulus`.
+priv const MODULUS: str = "e8d9dff48ba07f17f3225ef05c92cc9561484fae8f8f94e58730a51b27cb9c6a799d1fb34fad6f2e64d21186a6ff6e23f6d54586ccd38ade5d7249d3366cb0e4407821675e22379fbde1076bd8a5dbbca71188ebd78dfa9e9407910986c7906a6c5803aa73c36d13a5447ad55ab04650892809d2f4475e0a770b6eb3ed0e377bc6b4278f0a3eff5663237636ebb201e7fb39c4a650f3456d3489e80259706dd003952f52f0aebd3b1857412d80d4cdacb39437076c0774aa3a32775fad079ac06d628816c15233426d0754bd49f605a1c3e22bd3beee8ebbbd800bf6e92404f9506c8aa6bcc69d9c4b66d26e968023808c47b01a2acd33f692c18674dfb33e31"
+
+priv const EMAIL: str = "push@my-project-1.iam.gserviceaccount.com"
+priv const NOW: u64 = 1_700_000_000
+
+/// A signing layer that makes a good signature of another text.
+priv layer OtherText: courier.fcm.Rs256 needs { courier.fcm.Rs256 } {
+    fn sign(key: [u8], text: [u8]) -> Vec<u8> fails { courier.fcm.CantSign } { courier.fcm.Rs256.sign(key, b"another text")? }
+}
+
+priv fn account(pem: str) -> courier.fcm.ServiceAccount fails { courier.fcm.BadAccount } {
+    let key = pem.replace("\n", "\\n")
+    let json = "{\"type\":\"service_account\",\"project_id\":\"my-project-1\",\"private_key_id\":\"0123abc\",\"private_key\":\"$key\",\"client_email\":\"$EMAIL\"}"
+    courier.fcm.ServiceAccount.from_json(std.bytes.of_str(json))?
+}
+
+/// Whether the body's assertion is `input` and a signature of it by `KEY`. A bool, so that a failure shows no token.
+priv fn signed_by_key(body: str, input: str) -> bool fails { std.Malformed } {
+    let start = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=$input."
+    if !body.starts_with(start) { return false }
+    let signature = std.enc.base64_decode_vec(std.bytes.of_str(body[start.len()..]), .UrlNoPad)?
+    let n: Vec<u8> = []
+    for i in 0..MODULUS.len() / 2 { n.push(hex_digit(MODULUS.byte(2 * i)) * 16 + hex_digit(MODULUS.byte(2 * i + 1))) }
+    let e: [u8; 3] = [1, 0, 1]
+    let digest = std.crypto.sha256(std.bytes.of_str(input))
+    tls.rsa_pkcs1_verify(n, e, .Sha256, digest, signature) catch { tls.BadSignature {} => return false }
+    true
+}
+
+priv fn hex_digit(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'a' + 10 } }
+
+/// Why `Signer.login` with `KEY` failed, or nothing.
+priv fn login_failure() -> Option<courier.fcm.LoginError> needs { courier.fcm.Rs256 } fails { courier.fcm.BadAccount, courier_fcm.SetupError } {
+    let signer = courier_fcm.Signer.open(account(KEY)?)?
+    defer courier_fcm.Signer.close(move signer)
+    let _ = courier_fcm.Signer.login(signer, NOW) catch { e => return .Some(e) }
+    .None
+}
+
+test "a login is signed with the key of the account" {
+    provide { courier_awslc.Sys, courier_awslc.Live } {
+        let signer = courier_fcm.Signer.open(account(KEY)?)?
+        defer courier_fcm.Signer.close(move signer)
+        let body = courier_fcm.Signer.login(signer, NOW)?
+        assert signed_by_key(body, courier.fcm.login_input(EMAIL, "0123abc", NOW))?
+    }
+}
+
+test "a signature of another text is not used" {
+    provide { courier_awslc.Sys, courier_awslc.Live, OtherText } {
+        assert login_failure()? == .Some(courier.fcm.LoginError.WrongSignature)
+    }
+}

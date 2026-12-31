@@ -1,0 +1,11 @@
+Package {
+    name: "courier_fake"
+    version: "0.1.0"
+    // This package itself uses the network, the clock and random numbers. The rest is what Blood's `http` asks for.
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "courier_wire", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

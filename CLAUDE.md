@@ -5,14 +5,19 @@ Not for web browsers: `tedin7/blood-webpush` does that.
 
 ## Layout
 - `courier/`: the pure part. Messages, payloads, tokens to sign, reading the services' answers. `caps: []`, no FFI. It must stay that way.
-  One folder and namespace for each service: `courier/apns/` is `courier.apns`. FCM gets `courier/fcm/`.
-- `apns/`: package `courier_apns`, which signs and talks to Apple. FCM gets `fcm/`, package `courier_fcm`. A fetched package can only
-  declare namespaces that start with its own name.
+  One folder and namespace for each service: `courier/apns/` is `courier.apns`, `courier/fcm/` is `courier.fcm`.
+- `wire/`: package `courier_wire`, which keeps one HTTP/2 connection and runs the requests of a call over it: streams, GOAWAY, deadlines.
+  Both services use it through its trait `Job`. Traits in Blood are pure, so a job gets the time as a value.
+- `apns/`: package `courier_apns`, which signs and talks to Apple. `fcm/`: package `courier_fcm`, which logs in and talks to Google.
+  A fetched package can only declare namespaces that start with its own name.
+- `awslc/`: package `courier_awslc`, `caps: []`, which signs RS256 with AWS-LC through FFI. It is a layer of the service
+  `courier.fcm.Rs256`. It is a package of its own, so that who brings an access token links no native code.
 - Whatever needs the network goes in a package of its own, as another workspace member: Blood asks for the capabilities of every
   layer in a fetched package, used or not.
-- `examples/send_one/`: a program that sends one notification.
+- `examples/send_one/` and `examples/send_one_android/`: programs that send one notification.
 - `dev/`: scripts. CI runs them on x86_64 and ARM Linux and macOS 15, so they must work with bash 3.2 and BSD tools.
-  `dev/es256/` is a program for `dev/check-token`.
+  `dev/es256/` is a program for `dev/check-token`, and `dev/rs256/` one for `dev/check-rs256`. `dev/fake/` is the fake server of the tests,
+  and `dev/fcm_tests/` holds the tests of `courier_fcm` that sign for real.
 
 ## Measured on Blood 0.0.28 (x86_64 Linux)
 - `tls` asks for `.Fs`, so a package with `caps: []` can't depend on it: `blood pkg lock` refuses. That is why `courier` makes the text
@@ -34,16 +39,28 @@ Not for web browsers: `tedin7/blood-webpush` does that.
 - `H2Socket.connect` refuses private addresses unless `H2Policy.allow_private_ips`, and `http://` unless `allow_http`.
 - TLS needs a layer for `tls.Tls`: `tls.Unaudited` (pure Blood, not audited) or `tls.awslc.Live` (FFI).
 - `http.parse_retry_after_ns` reads both forms of Retry-After: seconds and a date.
+- RS256 (RSASSA-PKCS1-v1_5 with SHA-256), which Google's login needs, is not in Blood: `tls` signs RSA-PSS only and `jwt` has no RS256. What works:
+  - The AWS-LC archives that `crypto.awslc` and `tls.awslc` pin (5.19.0-1, for linux-x64, linux-arm64 and macos-arm64) can be named in
+    `ffi.archives` of any package. The functions have the prefix `anomaly_awslc_`. `BIO_new_mem_buf`, `PEM_read_bio_RSAPrivateKey` and `RSA_sign`
+    have plain signatures, so an `extern service` calls them without C code and without `std.Unsafe`.
+  - The signature is the same as the one of `openssl dgst -sha256 -sign`, and `tls.rsa_pkcs1_verify` accepts it.
+  - `PEM_read_bio_RSAPrivateKey` could ask for a password on the terminal, so keys with one are refused before the call.
+  - It was tried on x86_64 Linux, ARM Linux and macOS 15, in CI. So `openssl` as a child process was not needed, and not tried.
+- `tls.ServerKey.expose_secret` of an RSA key gives the length of n in 2 bytes, n, e in 8 bytes, then the private parts.
+- A package fetched from Git that depends on another member needs a `Grant` for that member's capabilities from whoever installs it. An FFI package
+  as a direct dependency needs only `allow_ffi: true`.
+- An FFI package in `test_deps` doesn't work: the test is refused because its package doesn't declare `.Ffi`. In `deps` it works, but only
+  the body of a test or of `main` can provide its layers: a helper has to ask for them with `needs`. That is why the tests of `courier_fcm` that
+  sign for real are in a package of their own, `dev/fcm_tests/`. `test_deps` don't reach who fetches a package.
 
 ## Read from the documentation of Blood 0.0.28, not tried
 - `H2Socket.connect` looks up the name before it uses its deadline. `http.DnsLookup` is a blocking `getaddrinfo`, and tasks can't
   outlive their scope, so the lookup can't be bounded.
-- FCM wants an RS256 token to log in (RSASSA-PKCS1-v1_5 with SHA-256). `tls` signs RSA-PSS only. `tls.rsa_modpow` is variable-time in
-  its base and meant for public keys only: don't use it with a private key. `tls.rsa_pkcs1_verify` exists.
+- `tls.rsa_modpow` is variable-time in its base and meant for public keys only: don't use it with a private key.
 When you have measured or tried something here, replace it with what you found.
 
 ## Rules for the code
-- Written in Blood. The exceptions are `dev/` and the YAML of CI.
+- Written in Blood. The exceptions are `dev/` and the YAML of CI. Never write RSA arithmetic with a private key.
 - Pre-alpha language that you weren't trained on: before writing any, read `dev/blood --sh 'cat /opt/blood/share/skill/SKILL.md'`, then
   `references/language.md` and `references/traps.md` beside it, and the topics of `dev/blood guide` you need (packages, testing, effects). Look up
   signatures in `std.sig` and `pkg.sig` there. Never guess an API. `~/Documents/blood-projects/blood-bag` is working code to learn from: read only.

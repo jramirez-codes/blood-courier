@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Checks with openssl the signed login to Google that courier_fcm makes: dev/check-rs256
+# The keys are made here for the check and removed afterwards. Neither a key, an account file nor a token is printed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kid=0123456789abcdef
+email=push@my-project-1.iam.gserviceaccount.com
+scope=https://www.googleapis.com/auth/firebase.messaging
+aud=https://oauth2.googleapis.com/token
+mkdir -p "$root/build"
+dir=$(mktemp -d "$root/build/check-rs256.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+fail() {
+    echo "check-rs256: $*" >&2
+    exit 1
+}
+
+# base64url without padding, to bytes.
+decode() {
+    local s=$1
+    while [ $((${#s} % 4)) -ne 0 ]; do s="$s="; done
+    printf %s "$s" | tr '_-' '/+' | openssl base64 -d -A
+}
+
+verify() {
+    printf %s "$1" | openssl dgst -sha256 -verify "$dir/pub.pem" -signature "$dir/sig.bin" >/dev/null 2>&1
+}
+
+run=0
+for bits in 2048 2048 4096; do
+    run=$((run + 1))
+    openssl genrsa -out "$dir/rsa.pem" "$bits" 2>/dev/null || fail "openssl made no key"
+    openssl pkcs8 -topk8 -nocrypt -in "$dir/rsa.pem" -out "$dir/key.p8" || fail "openssl made no PKCS#8 key"
+    openssl pkey -in "$dir/key.p8" -pubout -out "$dir/pub.pem" || fail "openssl made no public key"
+    {
+        printf '{"type":"service_account","project_id":"my-project-1","private_key_id":"%s",' "$kid"
+        printf '"client_email":"%s","token_uri":"%s","private_key":"' "$email" "$aud"
+        awk '{ printf "%s\\n", $0 }' "$dir/key.p8"
+        printf '"}'
+    } >"$dir/account.json"
+    rm -f "$dir/body"
+    "$root/dev/blood" run courier_rs256.main -- "$dir/account.json" "$dir/body" || fail "the program failed (key $run)"
+    [ -s "$dir/body" ] || fail "the program wrote no login (key $run)"
+    body=$(cat "$dir/body")
+
+    start='grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion='
+    [ "${body:0:${#start}}" = "$start" ] || fail "wrong grant_type"
+    token=${body:${#start}}
+
+    dots=${token//[!.]/}
+    [ "$dots" = .. ] || fail "the assertion doesn't have three parts"
+    header=${token%%.*}
+    signature=${token##*.}
+    input=${token%.*}
+    claims=${input#*.}
+
+    [ "$(decode "$header")" = "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"$kid\"}" ] || fail "wrong header"
+    text=$(decode "$claims")
+    pattern='"iat":([0-9]+),"exp":([0-9]+)'
+    [[ "$text" =~ $pattern ]] || fail "no iat and exp"
+    iat=${BASH_REMATCH[1]}
+    exp=${BASH_REMATCH[2]}
+    [ "$text" = "{\"iss\":\"$email\",\"scope\":\"$scope\",\"aud\":\"$aud\",\"iat\":$iat,\"exp\":$exp}" ] || fail "wrong claims"
+    age=$(($(date +%s) - iat))
+    [ "$age" -ge -60 ] && [ "$age" -le 60 ] || fail "iat is not within 60 seconds of now"
+    [ "$exp" -eq $((iat + 3600)) ] || fail "exp is not an hour after iat"
+
+    decode "$signature" >"$dir/sig.bin"
+    verify "$header.$claims" || fail "openssl refuses the signature (key $run)"
+
+    other=A
+    [ "${claims:0:1}" != A ] || other=B
+    if verify "$header.$other${claims:1}"; then fail "openssl accepts changed claims (key $run)"; fi
+done
+echo "ok: openssl accepts the signed login"

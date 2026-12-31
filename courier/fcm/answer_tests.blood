@@ -1,0 +1,148 @@
+namespace courier.fcm
+
+priv fn answer_test(status: u16, body: str) -> Outcome { read_answer(status, body, .None).outcome }
+
+priv fn answer_test_refusal(status: u16, move code: Code) -> Outcome { .Refused { status, code } }
+
+priv fn answer_test_later(status: u16, move code: Code, after_s: Option<u64>) -> Outcome {
+    .TryLater { why: .Answered { status, code }, after_s }
+}
+
+// An error body as FCM sends it. `details` is the text of the list's entries.
+priv fn answer_test_error(status: str, details: str) -> str {
+    "{\"error\":{\"code\":1,\"message\":\"m\",\"status\":\"$status\",\"details\":[$details]}}"
+}
+
+priv fn answer_test_detail(code: str) -> str {
+    "{\"@type\":\"type.googleapis.com/google.firebase.fcm.v1.FcmError\",\"errorCode\":\"$code\"}"
+}
+
+priv fn answer_test_repeat(part: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(part) }
+    out
+}
+
+test "every code of FCM is known by its name" {
+    assert Code.from_name("INVALID_ARGUMENT") == .InvalidArgument
+    assert Code.from_name("UNREGISTERED") == .Unregistered
+    assert Code.from_name("SENDER_ID_MISMATCH") == .SenderIdMismatch
+    assert Code.from_name("QUOTA_EXCEEDED") == .QuotaExceeded
+    assert Code.from_name("RESOURCE_EXHAUSTED") == .QuotaExceeded
+    assert Code.from_name("UNAVAILABLE") == .Unavailable
+    assert Code.from_name("INTERNAL") == .Internal
+    assert Code.from_name("THIRD_PARTY_AUTH_ERROR") == .ThirdPartyAuthError
+    assert Code.from_name("THIRD_PARTY_PERMISSION_DENIED") == .ThirdPartyPermissionDenied
+    assert Code.from_name("UNSPECIFIED_ERROR") == .UnspecifiedError
+    assert Code.from_name("UNAUTHENTICATED") == .Unauthenticated
+    assert Code.from_name("PERMISSION_DENIED") == .PermissionDenied
+    assert Code.from_name("NOT_FOUND") == .NotFound
+}
+
+test "an unknown code of FCM keeps a short plain name" {
+    assert Code.from_name("NEW_CODE_2") == .Other("NEW_CODE_2")
+    assert Code.from_name("a b\n\"c\"-é_") == .Other("abc_")
+    assert Code.from_name(answer_test_repeat("x", 1000)) == .Other(answer_test_repeat("x", 64))
+    assert Code.from_name("") == .Unreadable
+    assert Code.from_name(" -é!") == .Unreadable
+}
+
+test "an app that is gone is told by 404 UNREGISTERED" {
+    let sample = r#"{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND",
+"details":[{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"UNREGISTERED"}]}}"#
+    assert read_answer(404, sample, .None) == Delivery { name: "", outcome: .DeviceGone }
+    assert answer_test(404, r#"{"error":{"status":"NOT_FOUND"}}"#) == answer_test_refusal(404, .NotFound)
+    assert answer_test(404, "") == answer_test_refusal(404, .Unreadable)
+    assert answer_test(400, sample) == answer_test_refusal(400, .Unregistered)
+}
+
+test "what FCM refuses stays refused" {
+    assert answer_test(400, answer_test_error("INVALID_ARGUMENT", "")) == answer_test_refusal(400, .InvalidArgument)
+    let detailed = answer_test_error("INVALID_ARGUMENT", answer_test_detail("INVALID_ARGUMENT"))
+    assert answer_test(400, detailed) == answer_test_refusal(400, .InvalidArgument)
+    assert answer_test(404, detailed) == answer_test_refusal(404, .InvalidArgument)
+    assert answer_test(401, answer_test_error("UNAUTHENTICATED", "")) == answer_test_refusal(401, .Unauthenticated)
+    let third = answer_test_error("UNAUTHENTICATED", answer_test_detail("THIRD_PARTY_AUTH_ERROR"))
+    assert answer_test(401, third) == answer_test_refusal(401, .ThirdPartyAuthError)
+    let denied = answer_test_error("PERMISSION_DENIED", answer_test_detail("SENDER_ID_MISMATCH"))
+    assert answer_test(403, denied) == answer_test_refusal(403, .SenderIdMismatch)
+    assert answer_test(403, answer_test_error("PERMISSION_DENIED", "")) == answer_test_refusal(403, .PermissionDenied)
+    assert answer_test(418, answer_test_error("TEAPOT", "")) == answer_test_refusal(418, .Other("TEAPOT"))
+}
+
+test "429 and 5xx from FCM can be tried later" {
+    let quota = answer_test_error("RESOURCE_EXHAUSTED", "")
+    assert answer_test(429, quota) == answer_test_later(429, .QuotaExceeded, .None)
+    assert read_answer(429, quota, .Some(30)).outcome == answer_test_later(429, .QuotaExceeded, .Some(30))
+    assert answer_test(500, answer_test_error("INTERNAL", "")) == answer_test_later(500, .Internal, .None)
+    assert answer_test(503, answer_test_error("UNAVAILABLE", "")) == answer_test_later(503, .Unavailable, .None)
+    assert answer_test(599, "garbage") == answer_test_later(599, .Unreadable, .None)
+}
+
+test "details of an FCM error that don't fit are passed over" {
+    let found = answer_test_detail("UNREGISTERED")
+    for details in ["{\"@type\":\"other\",\"errorCode\":\"INTERNAL\"},$found", "1,\"x\",null,[],$found", "{\"@type\":7},$found"] {
+        assert answer_test(404, answer_test_error("NOT_FOUND", details)) == .DeviceGone
+    }
+    let no_text = "{\"@type\":\"type.googleapis.com/google.firebase.fcm.v1.FcmError\",\"errorCode\":7}"
+    for details in ["", no_text, "{\"errorCode\":\"UNREGISTERED\"}"] {
+        assert answer_test(404, answer_test_error("NOT_FOUND", details)) == answer_test_refusal(404, .NotFound)
+    }
+    for body in [r#"{"error":{"status":"NOT_FOUND","details":"x"}}"#, r#"{"error":{"status":"NOT_FOUND","details":{}}}"#] {
+        assert answer_test(404, body) == answer_test_refusal(404, .NotFound)
+    }
+    let status_wrong = "{\"error\":{\"status\":5,\"details\":[$found]}}"
+    assert answer_test(404, status_wrong) == .DeviceGone
+    for body in [r#"{"error":{"status":5}}"#, r#"{"error":"NOT_FOUND"}"#, r#"{"status":"NOT_FOUND"}"#, "{}"] {
+        assert answer_test(404, body) == answer_test_refusal(404, .Unreadable)
+    }
+}
+
+test "only the first 32 details of an FCM error are read" {
+    let found = answer_test_detail("UNREGISTERED")
+    let last = "${answer_test_repeat("{},", 31)}$found"
+    let late = "${answer_test_repeat("{},", 32)}$found"
+    assert answer_test(404, answer_test_error("NOT_FOUND", last)) == .DeviceGone
+    assert answer_test(404, answer_test_error("NOT_FOUND", late)) == answer_test_refusal(404, .NotFound)
+}
+
+test "an accepted message has its name from FCM" {
+    let name = "projects/my-project/messages/0:1500415314455276%31bd1c9631bd1c96"
+    assert read_answer(200, "{\"name\":\"$name\"}", .None) == Delivery { name: name.clone(), outcome: .Sent }
+    assert read_answer(200, " {\"name\":\"$name\"}\r\n", .None).outcome == .Sent
+    let longest = "projects/p/messages/${answer_test_repeat("a", 492)}"
+    assert longest.len() == 512
+    assert read_answer(200, "{\"name\":\"$longest\"}", .None).outcome == .Sent
+    let broken = Delivery { name: "", outcome: .Unconfirmed(.BrokenAnswer) }
+    assert read_answer(200, "{\"name\":\"${longest}a\"}", .None) == broken
+    for body in ["{}", r#"{"name":7}"#, r#"{"name":"projects/p"}"#, r#"{"name":"x/messages/1"}"#,
+        r#"{"name":"projects/p/messages/a b"}"#, r#"{"name":"projects/p/messages/1""#, ""] {
+        assert read_answer(200, body, .None) == broken
+    }
+    assert read_answer(200, "{\"name\":\"$name\"}x", .None) == broken
+}
+
+test "a body of FCM that can't be read says nothing" {
+    let deep = answer_test_repeat("[", 8000)
+    let nested = "{\"error\":${answer_test_repeat("{\"a\":", 2000)}1${answer_test_repeat("}", 2000)}}"
+    let trailing = "${answer_test_error("NOT_FOUND", "")}x"
+    for body in ["", "garbage", "[]", "\"NOT_FOUND\"", deep, nested, trailing] {
+        assert answer_test(400, body) == answer_test_refusal(400, .Unreadable)
+    }
+}
+
+test "a body of FCM over 16384 bytes is not read" {
+    let head = r#"{"error":{"status":"NOT_FOUND","message":""#
+    let tail = r#""}}"#
+    let fits = "$head${answer_test_repeat("a", 16384 - head.len() - tail.len())}$tail"
+    assert fits.len() == 16384
+    assert answer_test(404, fits) == answer_test_refusal(404, .NotFound)
+    assert answer_test(404, "$fits ") == answer_test_refusal(404, .Unreadable)
+}
+
+test "a status that FCM does not send is not an answer" {
+    for status in [0u16, 100, 201, 204, 299, 600] {
+        assert answer_test(status, "{}") == .Unconfirmed(.BrokenAnswer)
+    }
+    assert answer_test(302, "") == answer_test_refusal(302, .Unreadable)
+}

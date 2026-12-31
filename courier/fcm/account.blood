@@ -1,0 +1,273 @@
+namespace courier.fcm
+
+/// Where to log in. The library sends the login nowhere else, whatever the file of the service account says.
+pub const TOKEN_HOST: str = "oauth2.googleapis.com"
+pub const TOKEN_PATH: str = "/token"
+pub const TOKEN_URI: str = "https://oauth2.googleapis.com/token"
+/// What the access token may do: send messages, and nothing else.
+pub const SCOPE: str = "https://www.googleapis.com/auth/firebase.messaging"
+/// How long a login text is valid, in seconds. Google allows no more.
+pub const LOGIN_LIFE_S: u64 = 3600
+
+priv const ACCOUNT_MAX_FILE: u64 = 65536
+priv const LOGIN_MAX_BODY: u64 = 16384
+priv const LOGIN_MAX_TOKEN: u64 = 4096
+priv const LOGIN_MAX_ERROR: u64 = 64
+
+/// Why the file is not a service account that can be used. It never holds what the file says.
+@derive(Copy, Eq, Show)
+pub enum BadAccount {
+    /// Larger than 64 KiB.
+    TooLarge
+    /// Not a JSON object.
+    NotJson
+    /// `type` is not `service_account`.
+    Type
+    /// `project_id` is missing, or can't be the id of a project.
+    ProjectId
+    /// `client_email` is missing, or can't be the address of a service account.
+    ClientEmail
+    /// `private_key_id` can't be the id of a key. It may be missing.
+    KeyId
+    /// `private_key` is missing, or is not a private key in PEM.
+    PrivateKey
+    /// `token_uri` is not Google's: `https://oauth2.googleapis.com/token`. It may be missing.
+    TokenUri
+    /// `universe_domain` is not `googleapis.com`. It may be missing.
+    Universe
+}
+
+/// What to do about it, for a person.
+pub fn BadAccount.text(why: BadAccount) -> str {
+    match why {
+        .TooLarge => "The file is over 64 KiB: give the JSON file of one service account, as the Firebase console makes it.",
+        .NotJson => "The file is not one JSON object: download the service account's key again and give that file unchanged.",
+        .Type => "The file's 'type' is not 'service_account': make a key for a service account in the Firebase console.",
+        .ProjectId => "The file has no usable 'project_id': download the service account's key again.",
+        .ClientEmail => "The file has no usable 'client_email': download the service account's key again.",
+        .KeyId => "The file's 'private_key_id' can't be the id of a key: download the service account's key again.",
+        .PrivateKey => "The file has no 'private_key' in PEM: download the service account's key again.",
+        .TokenUri => "The file's 'token_uri' is not Google's, and the login goes nowhere else: use a file made by Google.",
+        .Universe => "The file's 'universe_domain' is not 'googleapis.com': only Google's public cloud is supported.",
+    }
+}
+
+/// A service account, from the JSON file that the Firebase console makes. `Show` doesn't print the key.
+@derive(Show)
+pub struct ServiceAccount {
+    pub project_id: str
+    pub client_email: str
+    /// Empty if the file has none.
+    pub key_id: str
+    priv key: std.Redacted<Vec<u8>>
+}
+
+/// Reads the file. It does not check that the key is a usable RSA key.
+pub fn ServiceAccount.from_json(json: [u8]) -> ServiceAccount fails { BadAccount } {
+    if json.len() > ACCOUNT_MAX_FILE { fail BadAccount.TooLarge }
+    if !((try account_is_object(json)).ok() ?? false) { fail BadAccount.NotJson }
+    if account_field(json, "type") != "service_account" { fail BadAccount.Type }
+    let project_id = account_field(json, "project_id")
+    if !is_project_id(project_id) { fail BadAccount.ProjectId }
+    let client_email = account_field(json, "client_email")
+    if !account_is_email(client_email) { fail BadAccount.ClientEmail }
+    let key_id = account_field(json, "private_key_id")
+    if !key_id.is_empty() && !account_is_key_id(key_id) { fail BadAccount.KeyId }
+    let pem = account_field(json, "private_key")
+    if !pem.contains("-----BEGIN PRIVATE KEY-----") || !pem.contains("-----END PRIVATE KEY-----") { fail BadAccount.PrivateKey }
+    if account_has_other(json, "token_uri", TOKEN_URI) { fail BadAccount.TokenUri }
+    if account_has_other(json, "universe_domain", "googleapis.com") { fail BadAccount.Universe }
+    ServiceAccount { project_id, client_email, key_id, key: std.Redacted.new(std.bytes.of_str(pem)) }
+}
+
+/// The private key in PEM. Don't log it, and wipe it after use.
+pub fn ServiceAccount.into_key(move a: ServiceAccount) -> Vec<u8> {
+    let ServiceAccount { key, .. } = move a
+    std.Redacted.into_inner(move key)
+}
+
+/// Whether `src` is one JSON object with nothing but white space around it.
+priv fn account_is_object(src: [u8]) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(src)
+    c.skip_value()?
+    for i in c.offset()..src.len() {
+        if !(src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r') { return false }
+    }
+    std.json.Cursor.new(src).kind()? is .Object
+}
+
+/// The text field `name`, or empty if it is missing or not a text.
+priv fn account_field(object: [u8], name: str) -> str {
+    let found = try { std.json.Cursor.new(object).opt_str(name)? } catch { std.json.Bad { .. } => .None }
+    found ?? ""
+}
+
+/// Whether the text field `name` is there and is not `only`.
+priv fn account_has_other(object: [u8], name: str, only: str) -> bool {
+    let found = try { std.json.Cursor.new(object).opt_str(name)? } catch { std.json.Bad { .. } => .None }
+    match found {
+        .Some(text) => text != only,
+        .None => false,
+    }
+}
+
+priv fn account_is_email(text: str) -> bool {
+    let len = text.len()
+    if len < 3 || len > 320 { return false }
+    let ats: u64 = 0
+    for i in 0..len {
+        let b = text.byte(i)
+        if b < 0x21 || b > 0x7e || b == '"' || b == '\\' { return false }
+        if b == '@' {
+            if i == 0 || i == len - 1 { return false }
+            ats += 1
+        }
+    }
+    ats == 1
+}
+
+priv fn account_is_alnum(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
+
+priv fn account_is_key_id(text: str) -> bool {
+    if text.is_empty() || text.len() > 128 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !(account_is_alnum(b) || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+/// True if the text can be the id of a project: 1 to 100 of a-z, 0-9, `-`, `.` and `:`, with a letter first.
+pub fn is_project_id(text: str) -> bool {
+    if text.is_empty() || text.len() > 100 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let letter = b >= 'a' && b <= 'z'
+        if !(letter || (i > 0 && ((b >= '0' && b <= '9') || b == '-' || b == '.' || b == ':'))) { return false }
+    }
+    true
+}
+
+/// The text to sign for a login at `issued_at`, in seconds since 1970.
+pub fn login_input(client_email: str, key_id: str, issued_at: u64) -> str {
+    let header = std.bytes.Bytes.new()
+    header.push_str("{\"alg\":\"RS256\",\"typ\":\"JWT\"")
+    if !key_id.is_empty() {
+        header.push_str(",\"kid\":")
+        std.json.push_str(mut header, key_id)
+    }
+    header.push_byte('}')
+    let claims = std.bytes.Bytes.new()
+    claims.push_str("{\"iss\":")
+    std.json.push_str(mut claims, client_email)
+    claims.push_str(",\"scope\":\"$SCOPE\",\"aud\":\"$TOKEN_URI\",\"iat\":")
+    claims.push_u64(issued_at)
+    claims.push_str(",\"exp\":")
+    claims.push_u64(issued_at.saturating_add(LOGIN_LIFE_S))
+    claims.push_byte('}')
+    "${login_base64url(header.view_of())}.${login_base64url(claims.view_of())}"
+}
+
+priv fn login_base64url(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+/// The body of the request for an access token, with the signed login. It is secret until it expires.
+pub fn login_body(input: str, signature: [u8]) -> str {
+    "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=$input.${login_base64url(signature)}"
+}
+
+/// Why there is no access token.
+@derive(Eq, Show)
+pub enum LoginError {
+    /// Google refused the login. `error` is its code, such as `invalid_grant`: the key was deleted, or the clock of this computer is wrong. At most 64
+    /// characters, ASCII letters, digits and `_` only. Empty if the answer had none that can be read.
+    Refused { status: u16, error: str }
+    /// Google answered with 429 or 5xx: try again later, after `after_s` seconds if it said so.
+    TryLater { status: u16, after_s: Option<u64> }
+    /// There was no connection to Google, or none on which it took the login. `detail` says what failed.
+    NoConnection { detail: str }
+    /// Google did not answer the login.
+    NoAnswer { why: Doubt }
+    /// The answer has no access token that can be used.
+    BrokenAnswer
+    /// The time was up before the login was sent.
+    NotInTime
+    /// The signature could not be made.
+    CantSign
+    /// The signature that was made is wrong, so it was not used.
+    WrongSignature
+    /// FCM does not accept the access token: a new one, or the one that you gave.
+    TokenRefused
+}
+
+/// What to do about it, for a person.
+pub fn LoginError.text(why: LoginError) -> str {
+    match why {
+        .Refused { status, error } => login_refusal_text(status, error),
+        .TryLater { status, after_s } => match after_s {
+            .Some(seconds) => "Google can't take the login now (status $status): try again in $seconds seconds.",
+            .None => "Google can't take the login now (status $status): try again later, waiting longer each time.",
+        },
+        .NoConnection { detail } => "There was no working connection to Google ($detail): check the network and try again.",
+        .NoAnswer { .. } => "Google did not answer the login: try again later.",
+        .BrokenAnswer => "Google's answer holds no access token that can be used: try again, and check for a proxy in between.",
+        .NotInTime => "The time was up before the login was sent: try again with a longer time limit.",
+        .CantSign => "The login could not be signed: check that the signing layer can use the service account's key.",
+        .WrongSignature => "The signature made for the login is wrong, so it was not sent: check the signing layer and its key.",
+        .TokenRefused => "FCM does not accept the access token: get a new one, and check that the account may send messages.",
+    }
+}
+
+priv fn login_refusal_text(status: u16, error: str) -> str {
+    if error == "invalid_grant" {
+        return "Google refused the login (invalid_grant): the key was deleted or disabled, or this computer's clock is wrong."
+    }
+    let code = if error.is_empty() { "no error code" } else { error }
+    "Google refused the login (status $status, $code): check the service account and its key in the Google Cloud console."
+}
+
+/// Lets the client in to FCM. `Show` doesn't print it.
+@derive(Show)
+pub struct AccessToken {
+    pub token: std.Redacted<str>
+    /// How long it is valid, in seconds: at least 1, at most 3600.
+    pub life_s: u64
+}
+
+/// True if the text can be an access token: 1 to 4096 visible ASCII characters.
+pub fn is_access_token(text: str) -> bool {
+    if text.is_empty() || text.len() > LOGIN_MAX_TOKEN { return false }
+    for i in 0..text.len() {
+        if text.byte(i) < 0x21 || text.byte(i) > 0x7e { return false }
+    }
+    true
+}
+
+/// Reads Google's answer to a login. `after_s` is from the header Retry-After.
+pub fn read_login(status: u16, body: [u8], after_s: Option<u64>) -> AccessToken fails { LoginError } {
+    let readable = body.len() <= LOGIN_MAX_BODY && ((try account_is_object(body)).ok() ?? false)
+    if status == 200 {
+        if !readable { fail LoginError.BrokenAnswer }
+        let token = account_field(body, "access_token")
+        let token_type = account_field(body, "token_type")
+        let expires = try { std.json.Cursor.new(body).opt_u64("expires_in")? } catch { std.json.Bad { .. } => .None }
+        let life_s = expires ?? 0
+        if !is_access_token(token) || !std.text.eq_ignore_ascii_case(token_type, "bearer") || life_s == 0 { fail LoginError.BrokenAnswer }
+        return AccessToken { token: std.Redacted.new(token), life_s: std.num.min(life_s, LOGIN_LIFE_S) }
+    }
+    if status == 429 || (status >= 500 && status <= 599) { fail LoginError.TryLater { status, after_s } }
+    if status >= 300 && status <= 499 {
+        let error = if readable { login_error_code(account_field(body, "error")) } else { "" }
+        fail LoginError.Refused { status, error }
+    }
+    fail LoginError.BrokenAnswer
+}
+
+/// What is left of Google's error code: ASCII letters, digits and `_`, at most 64 of them.
+priv fn login_error_code(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if out.len() < LOGIN_MAX_ERROR && (account_is_alnum(b) || b == '_') { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}

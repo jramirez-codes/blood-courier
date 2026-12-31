@@ -1,18 +1,9 @@
 namespace courier_apns
 
-// A fake APNs on localhost for the client's tests. It is not Apple: it shows what the client does with these answers.
-// Its certificates and keys are made for the tests.
+// A fake APNs on localhost for the client's tests, on top of `courier_fake`. It is not Apple: it shows what the client does
+// with these answers.
 
-priv layer Local = { http.LiteralLookup, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks }
-
-/// The real clock, with a number of seconds added to the time of day.
-priv layer std.sys.Clock.Shift(by_s: u64): std.sys.Clock needs { std.sys.Clock } {
-    fn wall() -> std.time.Timestamp {
-        let real = std.sys.Clock.wall()
-        std.time.Timestamp { ns: real.ns + by_s.to_i64() * 1_000_000_000 }
-    }
-    ..
-}
+priv layer Local = { courier_fake.Local }
 
 /// What the fake does with the requests for one device token.
 priv enum Act {
@@ -70,275 +61,82 @@ priv fn device(n: u64) -> str {
 
 priv fn devices(count: u64) -> Vec<str> { [device(i) for i in 0..count] }
 
-priv fn at_or_zero(v: Vec<u64>, i: u64) -> u64 { v.get_cloned(i) ?? 0 }
+priv fn token_of(s: courier_fake.Seen) -> str { s.header(":path").replace("/3/device/", "") }
 
-priv fn field(headers: Vec<http.H2Field>, name: str) -> str { http.h2_text(headers, name) ?? "" }
+priv fn refused_before(seen: Vec<courier_fake.Seen>, token: str, at: u64) -> bool {
+    for i in 0..at {
+        if same(token_of(seen[i]), token) { return true }
+    }
+    false
+}
 
-priv fn new_seen(conn: u64, stream: u32, headers: Vec<http.H2Field>) -> Seen {
-    let path = field(headers, ":path")
-    let token = path.replace("/3/device/", "")
+priv struct Rules { rules: Vec<Rule>, expire_first: bool }
+
+impl courier_fake.Script for Rules {
+    fn act(mut s: Self, seen: Vec<courier_fake.Seen>, at: u64) -> courier_fake.Act {
+        let token = token_of(seen[at])
+        for rule in s.rules {
+            if !same(rule.token, token) { continue }
+            match rule.act {
+                .Answer { status, headers, body } => {
+                    return courier_fake.Act.Answer { status, headers: headers.clone(), body: body.clone() }
+                },
+                .RefuseOnce => if !refused_before(seen, token, at) { return .Refuse },
+                .Refuse => return .Refuse,
+                .Reset => return .Reset,
+                .Silent => return .Silent,
+                .Close => return .Close,
+            }
+        }
+        let echo: Vec<(str, str)> = [("apns-id", seen[at].header("apns-id"))]
+        if s.expire_first && same(seen[0].header("authorization"), seen[at].header("authorization")) {
+            courier_fake.Act.Answer { status: 403, headers: echo, body: "{\"reason\":\"ExpiredProviderToken\"}" }
+        } else {
+            courier_fake.Act.Answer { status: 200, headers: echo, body: "" }
+        }
+    }
+}
+
+priv fn apns_seen(s: courier_fake.Seen) -> Seen {
     let heads: Vec<(str, str)> = []
     for name in ["apns-topic", "apns-push-type", "apns-priority", "apns-expiration", "apns-collapse-id"] {
-        let value = field(headers, name)
+        let value = s.header(name)
         if !value.is_empty() { heads.push((name.clone(), value)) }
     }
     Seen {
-        conn,
-        stream,
-        token,
-        path,
-        bearer: field(headers, "authorization"),
-        id: field(headers, "apns-id"),
+        conn: s.conn,
+        stream: s.stream,
+        token: token_of(s),
+        path: s.header(":path"),
+        bearer: s.header("authorization"),
+        id: s.header("apns-id"),
         heads,
-        body: [],
+        body: s.body.clone(),
+        processed: s.processed,
     }
-}
-
-priv fn index_of(saw: Saw, conn: u64, stream: u32) -> Option<u64> {
-    for i in 0..saw.seen.len() {
-        if saw.seen[i].conn == conn && saw.seen[i].stream == stream { return .Some(i) }
-    }
-    .None
-}
-
-priv fn reply(mut sock: http.H2Socket, stream: u32, status: u16, extra: Vec<(str, str)>, body: str) {
-    let fields: Vec<http.H2Field> = [http.H2Field.new(":status", "$status")]
-    for header in extra { fields.push(http.H2Field.new(header.0, header.1)) }
-    // The client may have given up on the stream.
-    sock.send_headers(stream, move fields, body.is_empty()) ?? ()
-    if !body.is_empty() { sock.send_data(stream, body, true) ?? () }
-}
-
-priv fn refused_before(saw: Saw, token: str, at: u64) -> bool {
-    for i in 0..at {
-        if same(saw.seen[i].token, token) { return true }
-    }
-    false
-}
-
-priv fn answer(mut sock: http.H2Socket, mut saw: Saw, plan: Plan, at: u64) {
-    let stream = saw.seen[at].stream
-    let echo: Vec<(str, str)> = [("apns-id", saw.seen[at].id.clone())]
-    for rule in plan.rules {
-        if !same(rule.token, saw.seen[at].token) { continue }
-        match rule.act {
-            .Answer { status, headers, body } => {
-                saw.seen[at].processed = true
-                reply(mut sock, stream, status, headers, body)
-                return
-            },
-            .RefuseOnce => if !refused_before(saw, rule.token, at) {
-                sock.reset(stream, .RefusedStream)
-                return
-            },
-            .Refuse => {
-                sock.reset(stream, .RefusedStream)
-                return
-            },
-            .Reset => {
-                sock.reset(stream, .Internal)
-                return
-            },
-            .Silent | .Close => return,
-        }
-    }
-    saw.seen[at].processed = true
-    if plan.expire_first && same(saw.seen[0].bearer, saw.seen[at].bearer) {
-        reply(mut sock, stream, 403, echo, "{\"reason\":\"ExpiredProviderToken\"}")
-    } else {
-        reply(mut sock, stream, 200, echo, "")
-    }
-}
-
-priv fn closes(plan: Plan, token: str) -> bool {
-    for rule in plan.rules {
-        if same(rule.token, token) && rule.act is .Close { return true }
-    }
-    false
-}
-
-/// One connection, until the client leaves, the plan closes it or the time is up. Requests are answered when nothing more
-/// comes for a moment, so that they are open at the same time.
-priv fn serve_connection(mut sock: http.H2Socket, mut saw: Saw, plan: Plan, stop: std.sync.Atomic<u64>, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
-    let conn = saw.conns
-    saw.conns += 1
-    let open: Vec<u64> = []
-    let complete: u64 = 0
-    let answered: u64 = 0
-    let taken: u64 = 0
-    while stop.load(.SeqCst) == 0 && std.sys.Clock.now() < until {
-        match move poll(mut sock, std.sys.Clock.now() + 5_000_000) {
-            .Err(stream) => if stream == 0 { return },
-            .Ok(got) => match move got {
-                .Event(event) => match move event {
-                    .Headers { stream, headers, .. } => {
-                        saw.seen.push(new_seen(conn, stream, headers))
-                        taken += 1
-                        saw.peak = std.num.max(saw.peak, taken - answered)
-                    },
-                    .Data { stream, bytes, end_stream } => {
-                        let .Some(at) = index_of(saw, conn, stream) else { continue }
-                        for byte in bytes { saw.seen[at].body.push(byte) }
-                        sock.release_stream_capacity(stream, bytes.len()) ?? ()
-                        if !end_stream { continue }
-                        complete += 1
-                        if closes(plan, saw.seen[at].token) || complete == at_or_zero(plan.close_after, conn) { return }
-                        open.push(at)
-                        if complete == at_or_zero(plan.drain_after, conn) { sock.drain() }
-                    },
-                    _ => (),
-                },
-                .Progress => (),
-                .Timeout => {
-                    for at in open {
-                        answer(mut sock, mut saw, plan, at)
-                        answered += 1
-                    }
-                    open.clear()
-                    if (try sock.flush(until)).is_err() { return }
-                    let limit = at_or_zero(plan.hangup_after, conn)
-                    if limit > 0 && answered >= limit { return }
-                },
-                .Eof => return,
-            },
-        }
-    }
-}
-
-priv fn server_identity() -> tls.ServerIdentity fails { tls.CertWriteError, tls.ServerConfigError } {
-    let ca = test_ca()?
-    let ca_key: [u8; 32] = [3; 32]
-    let leaf_key: [u8; 32] = [5; 32]
-    let serial: [u8; 16] = [9; 16]
-    let leaf = tls.cert_leaf_p256("127.0.0.1", test_validity(), ca, ca_key, leaf_key, serial)?
-    tls.ServerIdentity.from_pem(tls.cert_pem(leaf), tls.p256_pkcs8_pem(leaf_key)?, [])?
-}
-
-priv fn test_validity() -> tls.CertValidity {
-    tls.CertValidity {
-        not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 },
-        not_after: std.time.Timestamp { ns: 4_000_000_000_000_000_000 },
-    }
-}
-
-priv fn test_ca() -> Vec<u8> fails { tls.CertWriteError } {
-    let key: [u8; 32] = [3; 32]
-    let serial: [u8; 16] = [1; 16]
-    tls.cert_ca_p256(tls.CertAuthority { common_name: "courier test root", key, serial, validity: test_validity() })?
-}
-
-priv fn tls_server() -> Option<tls.Server> needs { tls.Tls } {
-    let server: Option<tls.Server> = try {
-        let identity = server_identity()?
-        tls.Tls.open_server(tls.ServerConfig { identities: [identity], alpn: ["h2"] })?
-    }
-    server
-}
-
-priv fn server_socket(move fd: std.os.Fd, plan: Plan, until: u64) -> Option<http.H2Socket>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    let config = http.H2Config { max_streams: plan.max_streams, mode: .Streaming }
-    if !plan.secure { return (try http.H2Socket.accept(move fd, config)).ok() }
-    let .Some(server) = tls_server() else {
-        std.sys.Net.close_quiet(move fd)
-        return .None
-    }
-    defer tls.Tls.close_server(move server)
-    let .Some(negotiated) = (try http.accept_tls(move fd, server, config, until)).ok() else { return .None }
-    match move negotiated {
-        .Http2 { peer } => .Some(peer),
-        .Http1 { peer } => {
-            http.H1Server.close(move peer)
-            .None
-        },
-    }
-}
-
-/// The next connection, or nothing when the test is over.
-priv fn next_connection(listener: std.os.Fd, stop: std.sync.Atomic<u64>, until: u64) -> Option<std.os.Fd>
-    needs { std.sys.Net, std.sys.Clock } {
-    while stop.load(.SeqCst) == 0 && std.sys.Clock.now() < until {
-        match try std.sys.Net.accept_nonblocking(listener) {
-            .Ok(fd) => return .Some(fd),
-            .Err(_) => std.sys.Clock.sleep(std.time.millis(2)),
-        }
-    }
-    .None
 }
 
 /// Runs until `stop` is set, and for 20 seconds at most.
 priv fn serve(listener: std.os.Fd, plan: Plan, stop: std.sync.Atomic<u64>) -> Saw
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    let saw = Saw {}
-    let until = std.sys.Clock.now() + 20_000_000_000
-    while next_connection(listener, stop, until) is .Some(fd) {
-        if server_socket(move fd, plan, until) is .Some(sock) {
-            serve_connection(mut sock, mut saw, plan, stop, until)
-            http.H2Socket.close(move sock)
-        }
+    let general = courier_fake.Plan {
+        max_streams: plan.max_streams,
+        drain_after: plan.drain_after.clone(),
+        close_after: plan.close_after.clone(),
+        hangup_after: plan.hangup_after.clone(),
+        secure: plan.secure,
     }
-    saw
+    let script = Rules { rules: plan.rules.clone(), expire_first: plan.expire_first }
+    let saw = courier_fake.serve(listener, general, move script, stop)
+    Saw { seen: [apns_seen(s) for s in saw.seen], conns: saw.conns, peak: saw.peak }
 }
 
-/// For broken servers: takes connections, writes `greeting` to each and `bytes` a moment later, and reads until the client
-/// leaves. The first `mute` connections get only the greeting. Returns how many came, and what the first one
-/// sent.
-priv fn serve_raw(listener: std.os.Fd, greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, stop: std.sync.Atomic<u64>) -> (u64, Vec<u8>)
-    needs { std.sys.Net, std.sys.Clock } {
-    let until = std.sys.Clock.now() + 20_000_000_000
-    let held: u64 = 0
-    let first: Vec<u8> = []
-    while next_connection(listener, stop, until) is .Some(fd) {
-        held += 1
-        std.sys.Net.send(fd, greeting) ?? ()
-        if held > mute && !bytes.is_empty() {
-            std.sys.Clock.sleep(std.time.millis(30))
-            std.sys.Net.send(fd, bytes) ?? ()
-        }
-        let input = std.bytes.Bytes.new()
-        while stop.load(.SeqCst) == 0 && std.sys.Clock.now() < until {
-            match try std.sys.Net.recv_upto(fd, mut input, 4096) {
-                .Ok(n) => if n == 0 { break },
-                .Err(e) => {
-                    if !(e.kind is .WouldBlock) { break }
-                    std.sys.Clock.sleep(std.time.millis(2))
-                },
-            }
-            if held == 1 {
-                for byte in input.view_of() { first.push(byte) }
-            }
-            input.clear()
-        }
-        std.sys.Net.close_quiet(move fd)
-    }
-    (held, first)
-}
-
-/// How many HEADERS frames a client sent: its preface is 24 bytes, then come frames.
-priv fn count_headers(sent: Vec<u8>) -> u64 {
-    let n: u64 = 0
-    let at: u64 = 24
-    while at + 9 <= sent.len() {
-        if sent[at + 3] == 1 { n += 1 }
-        at += 9 + sent[at].to_u64() * 65_536 + sent[at + 1].to_u64() * 256 + sent[at + 2].to_u64()
-    }
-    n
-}
-
-priv fn open_listener() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-    errdefer std.sys.Net.close_quiet(move listener)
-    std.sys.Net.set_nonblocking(listener, true)?
-    listener
-}
+priv fn count_headers(sent: Vec<u8>) -> u64 { courier_fake.count_headers(sent) }
 
 /// A port that nobody listens on.
-priv fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
-    let listener = open_listener()?
-    defer std.sys.Net.close_quiet(move listener)
-    std.sys.Net.local_port(listener)?
-}
+priv fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } { courier_fake.unused_port()? }
+
+priv fn test_roots() -> tls.TrustStore fails { tls.CertWriteError, tls.CertRejected } { courier_fake.test_roots()? }
 
 @derive(Copy)
 priv struct Timing {
@@ -394,24 +192,18 @@ priv fn send_rounds(port: u16, secure: bool, timing: Timing, rounds: Vec<Round>,
     let results: Vec<Vec<Delivery>> = []
     for round in rounds {
         if round.pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(round.pause_ms.to_i64())) }
-        provide { std.sys.Clock.Shift(round.shift_s) } {
+        provide { courier_fake.Shift(round.shift_s) } {
             results.push(client.send_many(sized(round.body_len), round.devices)?)
         }
     }
     results
 }
 
-priv fn test_roots() -> tls.TrustStore fails { tls.CertWriteError, tls.CertRejected } {
-    let roots = tls.TrustStore.new()
-    roots.insert_der(test_ca()?)?
-    roots
-}
-
 /// Starts the fake, sends the rounds with one client, and says what both sides got.
 priv fn talk(plan: Plan, timing: Timing, rounds: Vec<Round>, move roots: tls.TrustStore) -> Report
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks }
     fails { std.sys.IoError } {
-    let listener = open_listener()?
+    let listener = courier_fake.open_listener()?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
     let stop = std.sync.Atomic.new<u64>(0)
@@ -440,17 +232,26 @@ priv fn talk_raw_rounds(greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, timing: Ti
     -> (Vec<Vec<Delivery>>, u64, u64, Vec<u8>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks }
     fails { std.sys.IoError } {
-    let listener = open_listener()?
+    let (results, ms, sent) = talk_raw_each(greeting, bytes, mute, timing, rounds)?
+    (results, ms, sent.len(), sent.get_cloned(0) ?? [])
+}
+
+/// Like `talk_raw_rounds`, but returns what the client sent on each connection.
+priv fn talk_raw_each(greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, timing: Timing, rounds: Vec<Round>)
+    -> (Vec<Vec<Delivery>>, u64, Vec<Vec<u8>>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let listener = courier_fake.open_listener()?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
     let stop = std.sync.Atomic.new<u64>(0)
     scope {
-        let server = fork { serve_raw(listener, greeting.clone(), bytes.clone(), mute, stop) }
+        let server = fork { courier_fake.serve_raw(listener, greeting.clone(), bytes.clone(), mute, stop) }
         let start = std.sys.Clock.now()
         let sent: Option<Vec<Vec<Delivery>>> = try { send_rounds(port, false, timing, rounds, tls.TrustStore.new())? }
         let ms = (std.sys.Clock.now() - start) / 1_000_000
         stop.store(1, .SeqCst)
-        let (connections, first) = std.tasks.Task.join_ok(move server)
-        (sent ?? [], ms, connections, first)
+        let received = std.tasks.Task.join_ok(move server)
+        (sent ?? [], ms, received)
     }
 }

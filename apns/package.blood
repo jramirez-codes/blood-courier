@@ -5,7 +5,9 @@ Package {
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "courier" }
+        Dep { name: "courier_wire", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
+    test_deps: [Dep { name: "courier_fake", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }

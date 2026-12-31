@@ -1,0 +1,236 @@
+namespace courier.fcm
+
+/// The largest payload FCM accepts, in bytes.
+pub const MAX_PAYLOAD: u64 = 4096
+/// The longest time to live FCM accepts: 28 days, in seconds.
+pub const MAX_TTL_S: u64 = 2_419_200
+
+/// When FCM delivers a message to a sleeping device.
+@derive(Copy, Eq, Show)
+pub enum Priority {
+    /// At once: FCM may wake the device. For what the user must see now.
+    High
+    /// When the device is awake anyway, to save its battery.
+    Normal
+}
+
+/// One message for an Android app. With a title or a body Android shows a notification. With only `data` the app gets it and shows nothing by itself.
+pub struct Message {
+    pub title: str = ""
+    pub body: str = ""
+    /// The http or https URL of a picture to show in the notification.
+    pub image: str = ""
+    /// Your own data for the app: names and values, both text.
+    pub data: Vec<(str, str)> = []
+    /// `.None` leaves it to FCM: high for a message that shows a notification, normal for one with only data.
+    pub priority: Option<Priority> = .None
+    /// How long FCM keeps the message for a device that is offline, in seconds. 0 is one try without storing. `.None` is 28 days.
+    pub ttl_s: Option<u64> = .None
+    /// While the device is offline, a later message with the same key replaces this one. FCM allows 4 different keys for a device at a time.
+    pub collapse_key: str = ""
+    /// The notification channel, which the app must have created. Empty: the one from the app's manifest.
+    pub channel_id: str = ""
+    /// `default`, or the name of a sound file in the app's `res/raw`.
+    pub sound: str = ""
+    /// The intent filter of the activity that opens when the user taps the notification. Empty: the app's main activity.
+    pub click_action: str = ""
+    /// Groups messages in Firebase's reports: 1 to 50 of A-Z, a-z, 0-9, `-`, `_`, `.`, `~` and `%`.
+    pub analytics_label: str = ""
+}
+
+/// Why a message can't be sent as it is. It never holds the device token or your data.
+@derive(Copy, Eq, Show)
+pub enum Invalid {
+    /// No title, body or data.
+    Empty
+    /// An image, channel, sound or click action without a title or body to show it with.
+    NothingToShow
+    /// The image is not an http or https URL.
+    Image
+    /// The name at place `at` in `data` is empty.
+    DataNameEmpty { at: u64 }
+    /// The name at place `at` in `data` belongs to Google: `from`, `message_type`, `gcm`, and names that start with `google` or `gcm.`.
+    DataNameReserved { at: u64 }
+    /// The name at place `at` in `data` was there before.
+    DataNameTwice { at: u64 }
+    /// The time to live is longer than 28 days.
+    TtlTooLong { seconds: u64 }
+    /// The analytics label is too long or has other characters than FCM allows.
+    AnalyticsLabel
+    /// The texts and the data together are larger than FCM accepts.
+    TooLarge { bytes: u64, max: u64 }
+    /// The text can't be a device token of FCM.
+    DeviceToken
+}
+
+/// What to do about it, for a person.
+pub fn Invalid.text(why: Invalid) -> str {
+    match why {
+        .Empty => "The message has nothing in it: give it a title, a body or data.",
+        .NothingToShow => "An image, channel, sound or click action needs a title or body to show: add one, or leave these out.",
+        .Image => "The image must be an http or https URL of visible ASCII characters: percent-encode spaces and other characters.",
+        .DataNameEmpty { at } => "The name of entry $at of data (counted from 0) is empty: give it a name.",
+        .DataNameReserved { at } => "The name of entry $at of data (counted from 0) belongs to Google: give it another name.",
+        .DataNameTwice { at } => "The name of entry $at of data (counted from 0) was used before: give each entry its own name.",
+        .TtlTooLong { seconds } => "The time to live is $seconds seconds: at most $MAX_TTL_S (28 days) are allowed.",
+        .AnalyticsLabel => "The analytics label must be 1 to 50 of A-Z, a-z, 0-9, '-', '_', '.', '~' and '%', or left empty.",
+        .TooLarge { bytes, max } => "The texts and the data are $bytes bytes long: FCM accepts at most $max, so send less.",
+        .DeviceToken => "The device token must be 32 to 4096 visible ASCII characters without quotes or backslashes.",
+    }
+}
+
+/// A checked message, ready for any number of devices.
+pub struct Prepared {
+    /// The members of `message` in JSON, all but the token.
+    pub fields: Vec<u8>
+}
+
+/// Checks the message and builds what is the same for every device.
+pub fn Message.prepare(m: Message) -> Prepared fails { Invalid } {
+    message_check(m)?
+    Prepared { fields: message_fields(m) }
+}
+
+/// The JSON body of the request for one device. `token` comes from `device_token`.
+pub fn Prepared.body_for(p: Prepared, token: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"message\":{\"token\":")
+    std.json.push_str(mut out, token)
+    if !p.fields.is_empty() {
+        out.push_byte(',')
+        out.push_bytes(p.fields)
+    }
+    out.push_str("}}")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The token, if it can be one. Google doesn't say what a token looks like, so this only refuses what can't be one: fewer than 32 or more than
+/// 4096 bytes, or something else than visible ASCII characters without `"` and `\`.
+pub fn device_token(text: str) -> str fails { Invalid } {
+    let len = text.len()
+    if len < 32 || len > 4096 { fail Invalid.DeviceToken }
+    for i in 0..len {
+        let b = text.byte(i)
+        if !message_visible(b) || b == '"' || b == '\\' { fail Invalid.DeviceToken }
+    }
+    text.clone()
+}
+
+priv fn message_visible(b: u8) -> bool { b >= 0x21 && b <= 0x7e }
+
+priv fn message_check(m: Message) fails { Invalid } {
+    let shows = !m.title.is_empty() || !m.body.is_empty()
+    let extras = !(m.image.is_empty() && m.channel_id.is_empty() && m.sound.is_empty() && m.click_action.is_empty())
+    if !shows && !extras && m.data.is_empty() { fail Invalid.Empty }
+    if !shows && extras { fail Invalid.NothingToShow }
+    if !m.image.is_empty() && !message_is_url(m.image) { fail Invalid.Image }
+    message_check_names(m.data)?
+    if m.ttl_s is .Some(seconds) && seconds > MAX_TTL_S { fail Invalid.TtlTooLong { seconds } }
+    if !message_is_label(m.analytics_label) { fail Invalid.AnalyticsLabel }
+    // Google counts "the keys and the values" and doesn't say more exactly what it counts, so the JSON around them is left out.
+    let bytes = message_size(m)
+    if bytes > MAX_PAYLOAD { fail Invalid.TooLarge { bytes, max: MAX_PAYLOAD } }
+}
+
+priv fn message_is_url(url: str) -> bool {
+    let scheme: u64 = if url.starts_with("http://") { 7 } else if url.starts_with("https://") { 8 } else { return false }
+    if url.len() == scheme { return false }
+    for i in 0..url.len() {
+        if !message_visible(url.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn message_check_names(data: [(str, str)]) fails { Invalid } {
+    let seen = Set.new<str>()
+    for at in 0..data.len() {
+        let name: view str = data[at].0
+        if name.is_empty() { fail Invalid.DataNameEmpty { at } }
+        // Google's pages differ: one reserves what starts with "google." and "gcm.", another everything "prefixed by google". This takes the
+        // widest reading, because FCM refuses the whole message for one such name.
+        let taken = name == "from" || name == "message_type" || name == "gcm"
+        if taken || name.starts_with("google") || name.starts_with("gcm.") {
+            fail Invalid.DataNameReserved { at }
+        }
+        if !seen.insert(name.to_owned()) { fail Invalid.DataNameTwice { at } }
+    }
+}
+
+// An empty label is one that is left out.
+priv fn message_is_label(label: str) -> bool {
+    if label.len() > 50 { return false }
+    for i in 0..label.len() {
+        let b = label.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' || b == '%') { return false }
+    }
+    true
+}
+
+priv fn message_size(m: Message) -> u64 {
+    let bytes = m.title.len() + m.body.len() + m.image.len()
+    for entry in m.data {
+        bytes += entry.0.len() + entry.1.len()
+    }
+    bytes
+}
+
+priv fn message_fields(m: Message) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if !m.title.is_empty() || !m.body.is_empty() {
+        let shown = std.bytes.Bytes.new()
+        message_push_text(mut shown, "title", m.title)
+        message_push_text(mut shown, "body", m.body)
+        message_push_text(mut shown, "image", m.image)
+        message_push_object(mut out, "notification", shown)
+    }
+    let data = std.bytes.Bytes.new()
+    for entry in m.data {
+        if !data.is_empty() { data.push_byte(',') }
+        std.json.push_str(mut data, entry.0)
+        data.push_byte(':')
+        std.json.push_str(mut data, entry.1)
+    }
+    message_push_object(mut out, "data", data)
+    message_push_object(mut out, "android", message_android(m))
+    let options = std.bytes.Bytes.new()
+    message_push_text(mut options, "analytics_label", m.analytics_label)
+    message_push_object(mut out, "fcm_options", options)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn message_android(m: Message) -> std.bytes.Bytes {
+    let android = std.bytes.Bytes.new()
+    message_push_text(mut android, "collapse_key", m.collapse_key)
+    if m.priority is .Some(priority) {
+        message_push_text(mut android, "priority", if priority == .High { "HIGH" } else { "NORMAL" })
+    }
+    if m.ttl_s is .Some(seconds) { message_push_text(mut android, "ttl", "${seconds}s") }
+    let shown = std.bytes.Bytes.new()
+    message_push_text(mut shown, "channel_id", m.channel_id)
+    message_push_text(mut shown, "sound", m.sound)
+    message_push_text(mut shown, "click_action", m.click_action)
+    message_push_object(mut android, "notification", shown)
+    android
+}
+
+priv fn message_push_name(mut out: std.bytes.Bytes, name: str) {
+    if !out.is_empty() { out.push_byte(',') }
+    out.push_byte('"')
+    out.push_str(name)
+    out.push_str("\":")
+}
+
+priv fn message_push_text(mut out: std.bytes.Bytes, name: str, value: str) {
+    if value.is_empty() { return }
+    message_push_name(mut out, name)
+    std.json.push_str(mut out, value)
+}
+
+// Leaves out an object with nothing in it.
+priv fn message_push_object(mut out: std.bytes.Bytes, name: str, members: std.bytes.Bytes) {
+    if members.is_empty() { return }
+    message_push_name(mut out, name)
+    out.push_byte('{')
+    out.push_bytes(members.view_of())
+    out.push_byte('}')
+}

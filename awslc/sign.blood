@@ -1,0 +1,48 @@
+namespace courier_awslc
+
+// NID_sha256 in AWS-LC's openssl/nid.h.
+priv const SHA256: i32 = 672
+// Room for the signature of an RSA key of 16384 bits, the largest that AWS-LC takes.
+priv const MAX_SIGNATURE: u64 = 2048
+
+@repr(transparent) @derive(Copy)
+pub struct Bio { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+pub struct Rsa { priv raw: u64 }
+
+/// AWS-LC's own functions, as its headers declare them. Only `Live` can call them.
+pub shareable extern service Sys {
+    priv fn bio_new_mem_buf(bytes: [u8]) -> Option<Bio> = "anomaly_awslc_BIO_new_mem_buf"
+    priv fn bio_free(bio: Bio) -> i32 = "anomaly_awslc_BIO_free"
+    priv fn read_rsa_key(bio: Bio, out: Option<std.ffi.MutPtr<u8>>, ask: Option<std.ffi.MutPtr<u8>>, user: Option<std.ffi.MutPtr<u8>>)
+        -> Option<Rsa> = "anomaly_awslc_PEM_read_bio_RSAPrivateKey"
+    priv fn rsa_sign(hash: i32, digest: [u8], @ptr mut out: [u8], mut out_len: u32, key: Rsa) -> i32 = "anomaly_awslc_RSA_sign"
+    priv fn rsa_free(key: Rsa) = "anomaly_awslc_RSA_free"
+    priv fn clear_errors() = "anomaly_awslc_ERR_clear_error"
+}
+
+/// Signs with AWS-LC. Provide it together with `Sys`: `provide { courier_awslc.Sys, courier_awslc.Live }`.
+pub layer Live: courier.fcm.Rs256 needs { Sys } {
+    fn sign(key: [u8], text: [u8]) -> Vec<u8> fails { courier.fcm.CantSign } {
+        // AWS-LC could ask for a password on the terminal.
+        if std.bytes.rfind(key, b"ENCRYPTED") is .Some(_) { fail courier.fcm.CantSign {} }
+        let .Some(bio) = Sys.bio_new_mem_buf(key) else { fail courier.fcm.CantSign {} }
+        let rsa = Sys.read_rsa_key(bio, .None, .None, .None)
+        let _ = Sys.bio_free(bio)
+        let signature = if rsa is .Some(k) { signed(k, std.crypto.sha256(text)) } else { [] }
+        Sys.clear_errors()
+        if signature.is_empty() { fail courier.fcm.CantSign {} }
+        signature
+    }
+}
+
+/// Frees the key. Empty if it can't sign.
+priv fn signed(key: Rsa, digest: [u8; 32]) -> Vec<u8> needs { Sys } {
+    let out: Vec<u8> = Vec.filled(MAX_SIGNATURE, 0)
+    let len: u32 = 0
+    let ok = Sys.rsa_sign(SHA256, digest, mut out, mut len, key)
+    Sys.rsa_free(key)
+    out.truncate(if ok == 1 { len.to_u64() } else { 0 })
+    out
+}

@@ -1,0 +1,134 @@
+namespace courier_wire
+
+/// How long to wait, in milliseconds.
+@derive(Copy)
+pub struct Times {
+    /// For a connection. It does not cover the lookup of the server's name.
+    pub connect_ms: u64
+    /// For the answer to one request.
+    pub answer_ms: u64
+    /// A connection that was not used for this long is replaced before the next request.
+    pub idle_ms: u64
+}
+
+/// Why it is not certain whether the server took a request.
+@derive(Copy, Eq, Show)
+pub enum Doubt {
+    /// The connection was lost before the server answered.
+    ConnectionLost
+    /// The server did not answer in time.
+    Timeout
+    /// The server gave up on this request without an answer.
+    Reset
+    /// The answer has no end, or can't be read.
+    BrokenAnswer
+}
+
+pub struct Request {
+    pub headers: Vec<http.H2Field>
+    pub body: Vec<u8>
+}
+
+pub struct Answer {
+    /// 0 if the server sent none that is a number.
+    pub status: u16
+    pub headers: Vec<http.H2Field>
+    /// The seconds in the header Retry-After, which gives them or a date.
+    pub after_s: Option<u64>
+    /// The first bytes of the body, up to the limit of the line.
+    pub body: Vec<u8>
+}
+
+/// The time, on both clocks.
+@derive(Copy, Eq)
+pub struct Now {
+    /// On the clock that only moves forward.
+    pub ns: u64
+    /// Seconds since 1970.
+    pub wall_s: u64
+}
+
+pub fn clock() -> Now needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall().ns
+    Now { ns: std.sys.Clock.now(), wall_s: if wall > 0 { wall.to_u64() / 1_000_000_000 } else { 0 } }
+}
+
+/// The requests of one call. A slot is the place of a request in the call. A slot of which `Line.run` says nothing was not sent.
+pub trait Job {
+    /// The request for a slot, asked for when it is about to be sent. `.None` leaves the slot out.
+    fn request(mut j: Self, slot: u64, now: Now) -> Option<Request>
+    /// The answer for a slot. True: send it again. It must not say so without end.
+    fn answered(mut j: Self, slot: u64, answer: Answer, now: Now) -> bool
+    /// The request was sent, and no answer came.
+    fn unconfirmed(mut j: Self, slot: u64, why: Doubt)
+    /// There was no connection, so the request was not sent.
+    fn no_connection(mut j: Self, slot: u64, detail: str)
+}
+
+/// One HTTP/2 connection to one server, opened when it is needed and kept. Close it with `Line.close`.
+pub linear struct Line {
+    priv url: http.Url
+    priv policy: http.H2Policy
+    priv times: Times
+    /// How much of an answer's body is kept.
+    priv max_body: u64
+    priv roots: tls.TrustStore
+    priv socket: Option<http.H2Socket>
+    /// The server's limit of streams is known on this connection.
+    priv settled: bool = false
+    priv used_ns: u64 = 0
+}
+
+/// It does not connect yet.
+pub fn Line.new(url: http.Url, policy: http.H2Policy, times: Times, max_body: u64, move roots: tls.TrustStore) -> Line {
+    Line { url: url.clone(), policy, times, max_body, roots, socket: .None }
+}
+
+/// Sends the requests for `slots`, over as many connections as it takes, until `end_ns` on the clock that only moves forward. It sends a request again by
+/// itself only if the server certainly did not take it, or if the job says so.
+pub fn Line.run<J: ?Discard + Job>(mut l: Line, mut job: J, slots: Vec<u64>, end_ns: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } {
+    let tries: Map<u64, u64> = Map.new()
+    let q = Queue { slots: slots.clone(), tries, end: end_ns }
+    deliver(mut l, mut job, mut q)
+    l.used_ns = std.sys.Clock.now()
+}
+
+pub fn Line.close(move l: Line) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let Line { socket, .. } = move l
+    match move socket {
+        .Some(s) => http.H2Socket.close(move s),
+        .None => (),
+    }
+}
+
+/// `at` on the clock that only moves forward, and `ms` milliseconds later.
+pub fn plus_ms(at: u64, ms: u64) -> u64 { at.saturating_add(ms.saturating_mul(1_000_000)) }
+
+/// A header that proxies and the compression of HTTP/2 must not keep.
+pub fn secret_field(name: str, value: str) -> http.H2Field {
+    let field = http.H2Field.new(name, value)
+    field.never_index = true
+    field
+}
+
+/// The first headers of a POST to `path` on the server of `url`. The path counts as secret.
+pub fn post(url: http.Url, path: str) -> Vec<http.H2Field> {
+    let https = url.scheme is .Https
+    let scheme: str = if https { "https" } else { "http" }
+    let own: u16 = if https { 443 } else { 80 }
+    let authority = url.host.clone()
+    if url.port != 0 && url.port != own { authority.push(":${url.port}") }
+    [
+        http.H2Field.new(":method", "POST"),
+        http.H2Field.new(":scheme", scheme),
+        secret_field(":path", path),
+        http.H2Field.new(":authority", authority),
+    ]
+}
+
+priv fn retry_after_s(headers: Vec<http.H2Field>) -> Option<u64> needs { std.sys.Clock } {
+    let .Some(ns) = http.parse_retry_after_ns(http.h2_text(headers, "retry-after") ?? "") else { return .None }
+    let part: u64 = if ns % 1_000_000_000 == 0 { 0 } else { 1 }
+    .Some(ns / 1_000_000_000 + part)
+}

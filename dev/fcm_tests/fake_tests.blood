@@ -1,0 +1,203 @@
+// A fake, not Google: one server on 127.0.0.1 for the login and one for FCM. Nothing here shows how Google really behaves.
+namespace courier_fcm_tests
+
+/// What the fake FCM refuses with 401 for its access token.
+@derive(Copy)
+priv enum Refuses {
+    Nothing
+    /// The first access token it sees.
+    First
+    Every
+}
+
+/// What the fake FCM does for one device.
+priv struct Rule {
+    token: str
+    act: courier_fake.Act
+    /// Only the first time.
+    once: bool = false
+}
+
+priv struct Setup {
+    max_streams: u32 = 100
+    rules: Vec<Rule> = []
+    drain_after: Vec<u64> = []
+    close_after: Vec<u64> = []
+    secure: bool = false
+    refuses: Refuses = .Nothing
+    /// Instead of a token, the login answers this.
+    login: Option<courier_fake.Act> = .None
+    /// So many logins get a token before `login` is the answer.
+    good_logins: u64 = 0
+    login_close_after: Vec<u64> = []
+    expires_in: u64 = 3599
+    /// The login server closes each connection at once. Then the report only has their number.
+    login_closes: bool = false
+    /// Nobody listens where the login should be.
+    login_down: bool = false
+    /// The client is opened with this access token, without a service account.
+    with_token: str = ""
+}
+
+@derive(Copy)
+priv struct Timing {
+    connect_ms: u64 = 1000
+    answer_ms: u64 = 500
+    total_ms: u64 = 2500
+}
+
+priv struct Round {
+    devices: Vec<str>
+    /// How far the time of day is ahead in this round.
+    shift_s: u64 = 0
+    /// Given to `set_token` before this round.
+    set_token: str = ""
+}
+
+priv struct Report {
+    results: Vec<Vec<courier.fcm.Delivery>>
+    fcm: courier_fake.Saw
+    login: courier_fake.Saw
+}
+
+priv fn device(n: u64) -> str { "fake-device-token-00000000000000000000-$n" }
+
+priv fn devices(count: u64) -> Vec<str> { [device(i) for i in 0..count] }
+
+priv fn token_of(s: courier_fake.Seen) -> str {
+    try { std.json.Cursor.new(s.body).field("message")?.field("token")?.as_str()? } catch { std.json.Bad { .. } => "no token in the body" }
+}
+
+priv fn same_text(a: str, b: str) -> bool { a == b }
+
+priv fn answer(status: u16, body: str) -> courier_fake.Act { courier_fake.Act.Answer { status, headers: [], body: body.clone() } }
+
+/// The body of an error as FCM's v1 API writes it. `code` goes into the details, `status` beside them.
+priv fn error_body(status: str, code: str) -> str {
+    let details = if code.is_empty() { "" } else {
+        "{\"@type\":\"type.googleapis.com/google.firebase.fcm.v1.FcmError\",\"errorCode\":\"$code\"}"
+    }
+    "{\"error\":{\"code\":1,\"message\":\"m\",\"status\":\"$status\",\"details\":[$details]}}"
+}
+
+priv fn token_answer(token: str, expires_in: u64) -> str {
+    "{\"access_token\":\"$token\",\"expires_in\":$expires_in,\"token_type\":\"Bearer\"}"
+}
+
+priv struct Logins { answer: Option<courier_fake.Act>, good: u64, expires_in: u64 }
+
+impl courier_fake.Script for Logins {
+    fn act(mut s: Self, seen: Vec<courier_fake.Seen>, at: u64) -> courier_fake.Act {
+        if at >= s.good && s.answer is .Some(act) { return act.clone() }
+        answer(200, token_answer("test-token-${at + 1}", s.expires_in))
+    }
+}
+
+priv struct Messages { rules: Vec<Rule>, refuses: Refuses }
+
+priv fn seen_before(seen: Vec<courier_fake.Seen>, token: str, at: u64) -> bool {
+    for i in 0..at {
+        if same_text(token_of(seen[i]), token) { return true }
+    }
+    false
+}
+
+impl courier_fake.Script for Messages {
+    fn act(mut s: Self, seen: Vec<courier_fake.Seen>, at: u64) -> courier_fake.Act {
+        let refused = match s.refuses {
+            .Nothing => false,
+            .First => same_text(seen[0].header("authorization"), seen[at].header("authorization")),
+            .Every => true,
+        }
+        if refused { return answer(401, error_body("UNAUTHENTICATED", "")) }
+        let token = token_of(seen[at])
+        for rule in s.rules {
+            if same_text(rule.token, token) && !(rule.once && seen_before(seen, token, at)) { return rule.act.clone() }
+        }
+        answer(200, "{\"name\":\"projects/test-project/messages/${at + 1}\"}")
+    }
+}
+
+// The scripts are made inside their tasks, which can't take them over from outside.
+priv fn serve_messages(listener: std.os.Fd, plan: courier_fake.Plan, move rules: Vec<Rule>, refuses: Refuses, stop: std.sync.Atomic<u64>)
+    -> courier_fake.Saw needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    courier_fake.serve(listener, plan, Messages { rules, refuses }, stop)
+}
+
+priv fn serve_logins(listener: std.os.Fd, plan: courier_fake.Plan, closes: bool, move answer: Option<courier_fake.Act>, good: u64,
+    expires_in: u64, stop: std.sync.Atomic<u64>) -> courier_fake.Saw needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    if closes { return courier_fake.Saw { conns: courier_fake.serve_closing(listener, stop) } }
+    courier_fake.serve(listener, plan, Logins { answer, good, expires_in }, stop)
+}
+
+priv fn test_client(setup: Setup, port: u16, login_port: u16, timing: Timing, move roots: tls.TrustStore) -> courier_fcm.Client
+    fails { courier_fcm.SetupError } {
+    let config = courier_fcm.Config {
+        endpoint: .Loopback { port, login_port, secure: setup.secure },
+        connect_timeout_ms: timing.connect_ms,
+        answer_timeout_ms: timing.answer_ms,
+        total_timeout_ms: timing.total_ms,
+    }
+    if !setup.with_token.is_empty() {
+        return courier_fcm.Client.with_token(move config, "my-project-1", setup.with_token, move roots)?
+    }
+    let file = account_file(KEY, "")
+    courier_fcm.Client.open(move config, std.bytes.of_str(file), move roots)?
+}
+
+/// The file of a service account. `more` is added at the end of the object.
+priv fn account_file(pem: str, more: str) -> str {
+    let key = pem.replace("\n", "\\n")
+    "{\"type\":\"service_account\",\"project_id\":\"my-project-1\",\"private_key_id\":\"0123abc\",\"private_key\":\"$key\",\"client_email\":\"$EMAIL\"$more}"
+}
+
+priv fn send_rounds(setup: Setup, port: u16, login_port: u16, timing: Timing, rounds: Vec<Round>, move roots: tls.TrustStore)
+    -> Vec<Vec<courier.fcm.Delivery>>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, courier.fcm.Rs256 }
+    fails { courier_fcm.SetupError, courier.fcm.Invalid } {
+    let client = test_client(setup, port, login_port, timing, move roots)?
+    defer courier_fcm.Client.close(move client)
+    let results: Vec<Vec<courier.fcm.Delivery>> = []
+    for round in rounds {
+        if !round.set_token.is_empty() { client.set_token(round.set_token)? }
+        provide { courier_fake.Shift(round.shift_s) } {
+            results.push(client.send_many(courier.fcm.Message { title: "Hi" }, round.devices)?)
+        }
+    }
+    results
+}
+
+priv fn talk_with(setup: Setup, timing: Timing, rounds: Vec<Round>, move roots: tls.TrustStore) -> Report
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks, courier.fcm.Rs256 }
+    fails { std.sys.IoError } {
+    let fcm_listener = courier_fake.open_listener()?
+    defer std.sys.Net.close_quiet(move fcm_listener)
+    let login_listener = courier_fake.open_listener()?
+    defer std.sys.Net.close_quiet(move login_listener)
+    let port = std.sys.Net.local_port(fcm_listener)?
+    let login_port = if setup.login_down { courier_fake.unused_port()? } else { std.sys.Net.local_port(login_listener)? }
+    let stop = std.sync.Atomic.new<u64>(0)
+    let fcm_plan = courier_fake.Plan {
+        max_streams: setup.max_streams,
+        drain_after: setup.drain_after.clone(),
+        close_after: setup.close_after.clone(),
+        secure: setup.secure,
+    }
+    let login_plan = courier_fake.Plan { close_after: setup.login_close_after.clone(), secure: setup.secure }
+    scope {
+        let fcm_server = fork { serve_messages(fcm_listener, fcm_plan, setup.rules.clone(), setup.refuses, stop) }
+        let login_server = fork { serve_logins(login_listener, login_plan, setup.login_closes, setup.login.clone(), setup.good_logins, setup.expires_in, stop) }
+        let sent: Option<Vec<Vec<courier.fcm.Delivery>>> = try { send_rounds(setup, port, login_port, timing, rounds, move roots)? }
+        stop.store(1, .SeqCst)
+        let fcm = std.tasks.Task.join_ok(move fcm_server)
+        let login = std.tasks.Task.join_ok(move login_server)
+        Report { results: sent ?? [], fcm, login }
+    }
+}
+
+/// One call, over plain HTTP/2.
+priv fn talk(setup: Setup, count: u64) -> Report
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks, courier.fcm.Rs256 }
+    fails { std.sys.IoError } {
+    talk_with(setup, Timing {}, [Round { devices: devices(count) }], tls.TrustStore.new())?
+}
