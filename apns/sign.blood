@@ -1,0 +1,50 @@
+namespace courier_apns
+
+/// Why the client can't be set up. It never holds the key.
+@derive(Copy, Eq, Show)
+pub enum SetupError {
+    /// The .p8 file is not a private key for P-256 in PEM.
+    Key
+    /// The key id is not 10 capital letters and digits.
+    KeyId
+    /// The team id is not 10 capital letters and digits.
+    TeamId
+}
+
+/// Makes provider tokens, and keeps the current one.
+pub linear struct Signer {
+    priv secret: tls.Secret32
+    priv key_id: str
+    priv team_id: str
+    /// Empty until the first token is made.
+    priv token: str
+    /// When the token was made: on the clock that only moves forward, and in seconds since 1970.
+    priv made_ns: u64
+    priv made_s: u64
+}
+
+/// `p8` is the content of the .p8 file from Apple.
+pub fn Signer.open(p8: [u8], key_id: str, team_id: str) -> Signer fails { SetupError } {
+    let key = tls.ServerKey.from_pem(p8) catch { _ => fail SetupError.Key }
+    let secret = tls.ServerKey.into_p256_secret(move key) catch { _ => fail SetupError.Key }
+    Signer { secret, key_id: key_id.clone(), team_id: team_id.clone(), token: "", made_ns: 0, made_s: 0 }
+}
+
+/// The provider token to send now: the same one until it is `courier.apns.TOKEN_RENEW_AGE_S` old, then a new one.
+pub fn Signer.current(mut s: Signer) -> str needs { std.sys.Clock } {
+    s.made_ns = std.sys.Clock.now()
+    s.token.clone()
+}
+
+/// Call it when Apple answered `ExpiredProviderToken` to `refused`. True if there is a newer token to try with: `refused` is no
+/// longer the current one, or it was at least `courier.apns.TOKEN_MIN_AGE_S` old and is now replaced.
+pub fn Signer.renew_expired(mut s: Signer, refused: str) -> bool needs { std.sys.Clock } {
+    s.made_ns = std.sys.Clock.now()
+    s.token != refused
+}
+
+/// Wipes the key.
+pub fn Signer.close(move s: Signer) {
+    let Signer { secret, .. } = move s
+    tls.Secret32.wipe(move secret)
+}

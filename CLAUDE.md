@@ -5,17 +5,35 @@ Not for web browsers: `tedin7/blood-webpush` does that.
 
 ## Layout
 - `courier/`: the pure part. Messages, payloads, tokens to sign, reading the services' answers. `caps: []`, no FFI. It must stay that way.
+  One folder and namespace for each service: `courier/apns/` is `courier.apns`. FCM gets `courier/fcm/`.
+- `apns/`: package `courier_apns`, which signs and talks to Apple. FCM gets `fcm/`, package `courier_fcm`. A fetched package can only
+  declare namespaces that start with its own name.
 - Whatever needs the network goes in a package of its own, as another workspace member: Blood asks for the capabilities of every
   layer in a fetched package, used or not.
+- `examples/send_one/`: a program that sends one notification.
 - `dev/`: scripts. CI runs them on x86_64 and ARM Linux and macOS 15, so they must work with bash 3.2 and BSD tools.
+  `dev/es256/` is a program for `dev/check-token`.
 
-## Read from the signatures of Blood 0.0.28, not tried
-- HTTP/2 client: `http.H2Socket.connect`, `.request`, `.next`, for many requests on one connection.
-- APNs wants ES256 tokens. `jwt` signs only HS256/384/512 and EdDSA. `tls.ecdsa_p256_sign(d, digest) -> Vec<u8>` exists; check
-  whether it returns DER, as a token needs the raw 64 bytes `r || s`. `tls.ServerKey.from_pem` reads keys.
-- FCM wants an RS256 token to log in (RSASSA-PKCS1-v1_5 with SHA-256). `tls` signs RSA-PSS only. It has `tls.rsa_modpow` and
-  `tls.rsa_pkcs1_verify`. Whether `rsa_modpow` is constant-time is not known: find out before using it with a private key.
-When you have measured or tried one of these, replace it here with what you found.
+## Measured on Blood 0.0.28 (x86_64 Linux)
+- `tls` asks for `.Fs`, so a package with `caps: []` can't depend on it: `blood pkg lock` refuses. That is why `courier` makes the text
+  to sign, and `courier_apns` signs it.
+- `tls.ecdsa_p256_sign` returns strict DER, not `r || s`. Its nonce is RFC 6979: the same key and digest give the same signature.
+  `openssl dgst -verify` accepts it. `tls.ServerKey.from_pem` reads a PKCS#8 .p8 key, and `Show` of a `ServerKey` prints `<REDACTED>`.
+- `http.H2Socket` in `.Streaming` mode (read with `blood show`, and tried on localhost):
+  - It knows the server's stream limit only once SETTINGS arrived, and opens more streams than allowed before that. The first
+    `poll_stream` on a new connection answers `.Progress` for SETTINGS: wait for it before the first request.
+  - At the limit, `open_stream` fails with `RefusedStream` on stream 0 and the connection stays good.
+  - GOAWAY gives an event with `last`. Streams above `last` are dropped without an event of their own. Apple never took them.
+  - `poll_stream` answers `.Timeout` when nothing came, and the connection stays good. A write that times out ends the connection.
+  - `H2Error` with a stream other than 0 ends that stream only. An EOF with open streams is an `H2Error` on stream 0.
+- `H2Socket.connect` refuses private addresses unless `H2Policy.allow_private_ips`, and `http://` unless `allow_http`.
+- TLS needs a layer for `tls.Tls`: `tls.Unaudited` (pure Blood, not audited) or `tls.awslc.Live` (FFI).
+- `http.parse_retry_after_ns` reads both forms of Retry-After: seconds and a date.
+
+## Read from the documentation of Blood 0.0.28, not tried
+- FCM wants an RS256 token to log in (RSASSA-PKCS1-v1_5 with SHA-256). `tls` signs RSA-PSS only. `tls.rsa_modpow` is variable-time in
+  its base and meant for public keys only: don't use it with a private key. `tls.rsa_pkcs1_verify` exists.
+When you have measured or tried something here, replace it with what you found.
 
 ## Rules for the code
 - Written in Blood. The exceptions are `dev/` and the YAML of CI.

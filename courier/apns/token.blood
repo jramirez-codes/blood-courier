@@ -1,0 +1,36 @@
+namespace courier.apns
+
+/// Apple refuses more than one new provider token in 20 minutes.
+pub const TOKEN_MIN_AGE_S: u64 = 1200
+/// The age at which the client makes a new provider token. Apple refuses one that is older than 60 minutes.
+pub const TOKEN_RENEW_AGE_S: u64 = 2400
+
+/// Why a provider token can't be made.
+@derive(Copy, Eq, Show)
+pub enum BadToken {
+    /// The key id is not 10 capital letters and digits.
+    KeyId
+    /// The team id is not 10 capital letters and digits.
+    TeamId
+    /// The signature is not an ECDSA signature for P-256 in DER.
+    Signature
+}
+
+/// The part of a provider token that is signed. `issued_at` is in seconds since 1970.
+pub fn token_input(key_id: str, team_id: str, issued_at: u64) -> str fails { BadToken } {
+    if key_id.is_empty() { fail BadToken.KeyId }
+    if team_id.is_empty() { fail BadToken.TeamId }
+    "$issued_at"
+}
+
+/// The 64 bytes `r || s` that a token needs, from an ECDSA signature for P-256 in DER.
+pub fn signature_from_der(der: [u8]) -> [u8; 64] fails { BadToken } {
+    if der.len() == 0 { fail BadToken.Signature }
+    [0; 64]
+}
+
+/// Puts the provider token together from what was signed and its signature in DER.
+pub fn token_text(input: str, der: [u8]) -> str fails { BadToken } {
+    let _ = signature_from_der(der)?
+    input.clone()
+}

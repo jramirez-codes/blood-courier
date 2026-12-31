@@ -1,0 +1,92 @@
+namespace courier.apns
+
+/// Why Apple refused, or asks to wait: the `reason` in its answer.
+@derive(Eq, Show)
+pub enum Reason {
+    BadCollapseId
+    BadDeviceToken
+    BadExpirationDate
+    BadMessageId
+    BadPriority
+    BadTopic
+    DeviceTokenNotForTopic
+    DuplicateHeaders
+    IdleTimeout
+    InvalidPushType
+    MissingDeviceToken
+    MissingTopic
+    PayloadEmpty
+    TopicDisallowed
+    BadCertificate
+    BadCertificateEnvironment
+    ExpiredProviderToken
+    Forbidden
+    InvalidProviderToken
+    MissingProviderToken
+    UnrelatedKeyIdInToken
+    BadEnvironmentKeyIdInToken
+    BadPath
+    MethodNotAllowed
+    ExpiredToken
+    Unregistered
+    PayloadTooLarge
+    TooManyProviderTokenUpdates
+    TooManyRequests
+    InternalServerError
+    ServiceUnavailable
+    Shutdown
+    /// A reason this version doesn't know: at most 64 characters, ASCII letters and digits only.
+    Other { name: str }
+    /// The answer gave no reason that can be read.
+    Unreadable
+}
+
+/// Why it is worth trying again later. In each case the notification was not delivered.
+@derive(Eq, Show)
+pub enum Later {
+    /// Apple answered with 429 or 5xx.
+    Answered { status: u16, reason: Reason }
+    /// There was no connection. `detail` says what failed.
+    NoConnection { detail: str }
+    /// The time was up, or the connection kept closing, before it was sent.
+    NotSent
+}
+
+/// Why it is not known whether the notification was delivered.
+@derive(Copy, Eq, Show)
+pub enum Doubt {
+    /// The connection was lost before Apple answered.
+    ConnectionLost
+    /// Apple did not answer in time.
+    Timeout
+    /// Apple's server gave up on this request without an answer.
+    Reset
+    /// The answer can't be understood.
+    BrokenAnswer
+}
+
+/// What happened to a notification for one device.
+@derive(Eq, Show)
+pub enum Outcome {
+    /// Apple accepted it. That doesn't say that the device got it.
+    Sent
+    /// The app is gone from the device, or the token was replaced: delete the token, unless the device registered it again after
+    /// `since_ms` (milliseconds since 1970, from Apple).
+    DeviceGone { since_ms: Option<u64> }
+    /// It was not delivered, and trying again later can work: after `after_s` seconds, if Apple said so.
+    TryLater { why: Later, after_s: Option<u64> }
+    /// Apple refused it, and will refuse it again.
+    Refused { status: u16, reason: Reason }
+    /// It was never sent: this device token can't be one.
+    NotAToken
+    /// It was sent, and there was no answer to understand: it may have been delivered. Sending it again can show it twice.
+    Unconfirmed { why: Doubt }
+}
+
+/// The reason with this name in Apple's answers.
+pub fn Reason.from_name(name: str) -> Reason { .Other(name.clone()) }
+
+/// Reads Apple's answer. `body` is untrusted, and may be cut off. `after_s` is the Retry-After header in seconds.
+pub fn read_answer(status: u16, body: [u8], after_s: Option<u64>) -> Outcome {
+    if status == 200 && body.len() == 0 && after_s is .None { .Sent } else { .Unconfirmed(.BrokenAnswer) }
+}

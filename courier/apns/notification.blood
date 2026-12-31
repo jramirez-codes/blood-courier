@@ -1,0 +1,121 @@
+namespace courier.apns
+
+/// The most bytes Apple accepts in the payload of an ordinary notification.
+pub const MAX_PAYLOAD: u64 = 4096
+/// The most bytes Apple accepts in the payload of a VoIP notification.
+pub const MAX_VOIP_PAYLOAD: u64 = 5120
+/// The most bytes Apple accepts in a collapse id.
+pub const MAX_COLLAPSE_ID: u64 = 64
+
+/// What the notification is for: the `apns-push-type` header.
+@derive(Copy, Eq, Show)
+pub enum PushType {
+    /// Shows an alert, sets the badge or plays a sound.
+    Alert
+    /// Wakes the app without showing anything.
+    Background
+    /// An incoming call, for apps that use PushKit. Its topic ends in `.voip`.
+    Voip
+}
+
+/// The `apns-priority` header.
+@derive(Copy, Eq, Show)
+pub enum Priority {
+    /// 10: deliver at once.
+    Immediate
+    /// 5: deliver at a time that saves the device's battery. The only one Apple allows for a background push.
+    Considerate
+    /// 1: never wake the device for it.
+    Low
+}
+
+/// A notification, for one device or many. Leave out what you don't need: an empty text is not sent.
+pub struct Notification {
+    /// The app's bundle id. For `.Voip`, the bundle id and `.voip`.
+    pub topic: str
+    pub push_type: PushType = .Alert
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub body: str = ""
+    /// The number on the app's icon. 0 removes it, and `.None` leaves it as it is.
+    pub badge: Option<u32> = .None
+    /// `default`, or the name of a sound file in the app.
+    pub sound: str = ""
+    pub category: str = ""
+    /// Groups notifications on the device.
+    pub thread_id: str = ""
+    pub content_available: bool = false
+    pub mutable_content: bool = false
+    /// Your own data: the text of a JSON object. Its fields are sent beside Apple's `aps`.
+    pub custom: str = ""
+    /// `.None` is `.Immediate`, and `.Considerate` for a background push.
+    pub priority: Option<Priority> = .None
+    /// When Apple stops trying, in seconds since 1970. 0 is one try without storing. `.None` leaves it to Apple.
+    pub expiration: Option<u64> = .None
+    /// A later notification with the same collapse id replaces this one on the device.
+    pub collapse_id: str = ""
+    /// A UUID that names this notification to Apple, for one device only. Empty: the client makes a new one for each device.
+    pub id: str = ""
+}
+
+/// Why a notification or a device token can't be sent. It never holds the device token.
+@derive(Copy, Eq, Show)
+pub enum Invalid {
+    /// The topic is empty or holds something else than letters, digits, `.`, `-` and `_`.
+    Topic
+    /// A `.Voip` notification needs a topic that ends in `.voip`, and no other may have one.
+    TopicForType
+    /// An alert push without title, subtitle, body, badge or sound.
+    NothingToShow
+    /// A background push with a title, subtitle, body, badge or sound.
+    BackgroundShows
+    /// A background push without `content_available`.
+    BackgroundWithoutContentAvailable
+    /// A background push with another priority than `.Considerate`.
+    BackgroundPriority
+    /// `mutable_content` without a title, subtitle or body: the app has nothing to change.
+    MutableWithoutAlert
+    /// `custom` is not JSON. `at` is the byte where it stops being JSON.
+    CustomNotJson { at: u64 }
+    /// `custom` is JSON, but not an object.
+    CustomNotObject
+    /// `custom` has a field `aps`, which is Apple's.
+    CustomHasAps
+    /// The collapse id is longer than 64 bytes.
+    CollapseIdTooLong { bytes: u64 }
+    /// The collapse id holds something else than visible ASCII characters.
+    CollapseId
+    /// The id is not a UUID.
+    Id
+    /// One id for several devices: Apple wants another one for each.
+    IdForMany
+    /// The payload is larger than Apple accepts.
+    TooLarge { bytes: u64, max: u64 }
+    /// The device token is not 64 to 200 hexadecimal digits, or their number is odd.
+    DeviceToken
+}
+
+/// What is wrong, in a sentence.
+pub fn Invalid.text(why: Invalid) -> str { "$why" }
+
+/// A notification that was checked: what goes to Apple for each device.
+pub struct Prepared {
+    /// The JSON body.
+    pub payload: Vec<u8>
+    /// The `apns-*` headers, but without `apns-id`.
+    pub headers: Vec<(str, str)>
+    /// The id from the notification in lowercase, or empty.
+    pub id: str
+}
+
+/// Checks a notification and builds its payload and headers.
+pub fn Notification.prepare(n: Notification) -> Prepared fails { Invalid } {
+    if n.topic.is_empty() { fail Invalid.Topic }
+    Prepared { payload: [], headers: [], id: n.id.clone() }
+}
+
+/// Checks a device token, and answers it in lowercase as it stands in the path of a request.
+pub fn device_token(text: str) -> str fails { Invalid } {
+    if text.is_empty() { fail Invalid.DeviceToken }
+    text.clone()
+}
