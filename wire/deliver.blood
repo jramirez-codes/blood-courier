@@ -1,0 +1,332 @@
+namespace courier_wire
+
+// How often one request is sent when the server says each time that it did not process it. How many connections in a row may
+// break before an answer comes, and how many frames may wait in an unused connection.
+priv const MAX_TRIES: u64 = 3
+priv const MAX_DRY: u64 = 3
+priv const MAX_WAITING: u64 = 1024
+
+priv struct Queue {
+    /// The slots to send, from `next` on.
+    slots: Vec<u64>
+    next: u64 = 0
+    /// How often each slot was sent.
+    tries: Map<u64, u64>
+    /// Connections made since the last answer from the server.
+    dry: u64 = 0
+    end: u64
+}
+
+/// One request on the connection, and what came of its answer so far.
+priv struct Flight {
+    stream: u32
+    slot: u64
+    sent_ns: u64
+    answered: bool = false
+    status: u16 = 0
+    headers: Vec<http.H2Field> = []
+    body: Vec<u8> = []
+}
+
+priv enum Dial {
+    Up
+    /// Nothing to be had: give up.
+    Unreachable(str)
+    /// Connected, then broke before the server's settings.
+    Broken
+}
+
+/// The server says it did not process the request. After the last try the job hears nothing of the slot.
+priv fn not_processed(mut q: Queue, slot: u64) {
+    if (q.tries.lookup(slot) ?? 0) < MAX_TRIES { q.slots.push(slot) }
+}
+
+/// Takes a flight that the server did not process off the connection.
+priv fn drop_refused(mut q: Queue, mut flights: Vec<Flight>, i: u64) {
+    let .Some(f) = (try flights.swap_remove(i)).ok() else { return }
+    not_processed(mut q, f.slot)
+}
+
+priv fn find_flight(flights: Vec<Flight>, stream: u32) -> Option<u64> {
+    for i in 0..flights.len() {
+        if flights[i].stream == stream { return .Some(i) }
+    }
+    .None
+}
+
+/// Takes a flight off the connection: with its answer if the status is there, else in doubt because of `why`.
+priv fn end_flight<J: ?Discard + Job>(mut job: J, mut q: Queue, mut sock: http.H2Socket, mut flights: Vec<Flight>, i: u64, why: Doubt)
+    needs { std.sys.Clock } {
+    let .Some(f) = (try flights.swap_remove(i)).ok() else { return }
+    // Does nothing for a stream that is complete.
+    sock.cancel(f.stream)
+    if !f.answered {
+        job.unconfirmed(f.slot, why)
+        return
+    }
+    let answer = Answer { status: f.status, headers: f.headers.clone(), after_s: retry_after_s(f.headers), body: f.body.clone() }
+    if job.answered(f.slot, answer, clock()) { q.slots.push(f.slot) }
+}
+
+priv fn end_all<J: ?Discard + Job>(mut job: J, mut q: Queue, mut sock: http.H2Socket, mut flights: Vec<Flight>, why: Doubt)
+    needs { std.sys.Clock } {
+    while !flights.is_empty() { end_flight(mut job, mut q, mut sock, mut flights, 0, why) }
+}
+
+/// One step of the connection. `.Err` has the stream that failed, and 0 if the connection is lost.
+pub fn poll(mut sock: http.H2Socket, deadline: u64) -> Result<http.H2Poll, u32>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    try { Result.Ok(sock.poll_stream(deadline)?) } catch {
+        http.H2Error { stream, .. } => Result.Err(stream),
+        http.FetchError.BadUrl { .. } | http.FetchError.Insecure { .. } | http.FetchError.BadRedirect { .. }
+        | http.FetchError.NoAddress { .. } | http.FetchError.BadAddress { .. } | http.FetchError.UnsupportedAddress { .. }
+        | http.FetchError.PrivateAddress { .. } | http.FetchError.Timeout | http.FetchError.Cancelled | http.FetchError.Network { .. }
+        | http.FetchError.Tls { .. } | http.FetchError.Reply { .. } | http.FetchError.TooLarge { .. }
+        | http.FetchError.Short => Result.Err(0),
+    }
+}
+
+priv fn flushed(mut sock: http.H2Socket, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    (try sock.flush(deadline)).is_ok()
+}
+
+priv fn on_event<J: ?Discard + Job>(mut l: Line, mut job: J, mut q: Queue, mut sock: http.H2Socket, mut flights: Vec<Flight>,
+    move event: http.H2StreamEvent) needs { std.sys.Clock } {
+    // SETTINGS is the first frame of every server, so the limit of streams is known by now.
+    l.settled = true
+    match move event {
+        .Headers { stream, headers, end_stream } => {
+            let .Some(i) = find_flight(flights, stream) else { return }
+            let status = std.num.parse_u64(http.h2_text(headers, ":status") ?? "") ?? 0
+            flights[i].answered = true
+            flights[i].status = if status > 999 { 0 } else { status.to_u16() }
+            flights[i].headers = headers.clone()
+            q.dry = 0
+            if end_stream { end_flight(mut job, mut q, mut sock, mut flights, i, .BrokenAnswer) }
+        },
+        .Data { stream, bytes, end_stream } => {
+            let .Some(i) = find_flight(flights, stream) else { return }
+            let room = l.max_body - flights[i].body.len()
+            for j in 0..std.num.min(room, bytes.len()) { flights[i].body.push(bytes[j]) }
+            sock.release_stream_capacity(stream, bytes.len()) ?? ()
+            if end_stream || bytes.len() > room { end_flight(mut job, mut q, mut sock, mut flights, i, .BrokenAnswer) }
+        },
+        .Trailers { stream, .. } => {
+            let .Some(i) = find_flight(flights, stream) else { return }
+            end_flight(mut job, mut q, mut sock, mut flights, i, .BrokenAnswer)
+        },
+        .Informational { .. } => (),
+        .Reset { stream, code } => {
+            let .Some(i) = find_flight(flights, stream) else { return }
+            // 7 is REFUSED_STREAM.
+            if code == 7 && !flights[i].answered {
+                drop_refused(mut q, mut flights, i)
+            } else {
+                end_flight(mut job, mut q, mut sock, mut flights, i, .Reset)
+            }
+        },
+        .GoAway { last, .. } => {
+            let i: u64 = 0
+            while i < flights.len() {
+                if flights[i].stream <= last {
+                    i += 1
+                } else if flights[i].answered {
+                    end_flight(mut job, mut q, mut sock, mut flights, i, .BrokenAnswer)
+                } else {
+                    drop_refused(mut q, mut flights, i)
+                }
+            }
+        },
+    }
+}
+
+/// Runs the queue over one connection. False if the connection must be closed. No flight is left when it returns.
+priv fn drive<J: ?Discard + Job>(mut l: Line, mut job: J, mut q: Queue, mut sock: http.H2Socket) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let flights: Vec<Flight> = []
+    let last_read = std.sys.Clock.now()
+    let stale = false
+    loop {
+        if q.next == q.slots.len() && flights.is_empty() { return !stale && !sock.draining() }
+        let now = std.sys.Clock.now()
+        if now >= q.end {
+            end_all(mut job, mut q, mut sock, mut flights, .Timeout)
+            let written = flushed(mut sock, plus_ms(now, 1000))
+            return written && !stale && !sock.draining()
+        }
+        let i: u64 = 0
+        while i < flights.len() {
+            if now >= plus_ms(flights[i].sent_ns, l.times.answer_ms) {
+                if last_read <= flights[i].sent_ns { stale = true }
+                end_flight(mut job, mut q, mut sock, mut flights, i, .Timeout)
+            } else {
+                i += 1
+            }
+        }
+        if flights.is_empty() && (stale || sock.draining()) { return false }
+
+        // `.Progress` can be half a SETTINGS frame. Until an event shows that the server's limit is known, one request at a time.
+        while q.next < q.slots.len() && !stale && !sock.draining() && (l.settled || flights.is_empty()) {
+            let slot = q.slots[q.next]
+            let .Some(request) = job.request(slot, clock()) else {
+                q.next += 1
+                continue
+            }
+            match try sock.open_stream(request.headers.clone(), false) {
+                .Ok(stream) => match try sock.send_data(stream, request.body, true) {
+                    .Ok(_) => {
+                        q.next += 1
+                        q.tries.insert(slot, (q.tries.lookup(slot) ?? 0) + 1)
+                        flights.push(Flight { stream, slot, sent_ns: std.sys.Clock.now() })
+                    },
+                    .Err(e) => {
+                        // The request was never complete, so the slot keeps its place or counts as not sent.
+                        if e.stream == 0 {
+                            end_all(mut job, mut q, mut sock, mut flights, .ConnectionLost)
+                            return false
+                        }
+                        sock.cancel(stream)
+                        q.next += 1
+                    },
+                },
+                .Err(e) => {
+                    // The server's limit of streams.
+                    if e.stream == 0 && e.code == .RefusedStream { break }
+                    if e.stream == 0 {
+                        end_all(mut job, mut q, mut sock, mut flights, .ConnectionLost)
+                        return false
+                    }
+                    q.next += 1
+                },
+            }
+        }
+
+        let write_by = std.num.max(std.num.min(plus_ms(now, l.times.connect_ms), q.end), plus_ms(now, 100))
+        if !flushed(mut sock, write_by) {
+            end_all(mut job, mut q, mut sock, mut flights, .ConnectionLost)
+            return false
+        }
+        let no_stream = flights.is_empty()
+        if no_stream && (q.next == q.slots.len() || sock.draining()) { continue }
+        let until = if no_stream { std.num.min(q.end, plus_ms(now, l.times.connect_ms)) } else { q.end }
+        for f in flights { until = std.num.min(until, plus_ms(f.sent_ns, l.times.answer_ms)) }
+
+        match move poll(mut sock, until) {
+            .Ok(got) => match move got {
+                .Event(event) => {
+                    last_read = std.sys.Clock.now()
+                    on_event(mut l, mut job, mut q, mut sock, mut flights, move event)
+                },
+                .Progress => { last_read = std.sys.Clock.now() },
+                .Timeout => {
+                    // The server allows no stream, and did not change its mind.
+                    if no_stream {
+                        q.dry = std.num.max(q.dry, 1)
+                        return false
+                    }
+                },
+                .Eof => {
+                    end_all(mut job, mut q, mut sock, mut flights, .ConnectionLost)
+                    return false
+                },
+            },
+            .Err(stream) => {
+                if stream == 0 {
+                    end_all(mut job, mut q, mut sock, mut flights, .ConnectionLost)
+                    return false
+                }
+                sock.cancel(stream)
+                if find_flight(flights, stream) is .Some(at) { end_flight(mut job, mut q, mut sock, mut flights, at, .BrokenAnswer) }
+            },
+        }
+    }
+}
+
+/// Reads what waits in a connection from an earlier call. False if it can't be used again.
+priv fn still_good(mut sock: http.H2Socket) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    for _ in 0..MAX_WAITING {
+        if !flushed(mut sock, plus_ms(std.sys.Clock.now(), 1000)) { return false }
+        // A deadline of `now` reads nothing: the socket gives up before it looks.
+        match move poll(mut sock, plus_ms(std.sys.Clock.now(), 1)) {
+            .Ok(got) => match move got {
+                .Timeout => return !sock.draining(),
+                .Eof => return false,
+                .Progress => (),
+                .Event(_) => if sock.draining() { return false },
+            },
+            .Err(stream) => if stream == 0 { return false },
+        }
+    }
+    false
+}
+
+/// Puts a connection into the line, for the next round or the next call.
+priv fn keep(mut l: Line, move sock: http.H2Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    match move std.mem.replace(mut l.socket, .Some(sock)) {
+        .Some(old) => http.H2Socket.close(move old),
+        .None => (),
+    }
+}
+
+priv fn describe(e: http.FetchError) -> str {
+    match e {
+        .Timeout => "timed out",
+        .NoAddress { .. } => "the name has no address",
+        .BadAddress { .. } | .UnsupportedAddress { .. } | .PrivateAddress { .. } => "the address can't be used",
+        .Network { err } => "the network failed: ${err.kind}",
+        .Tls { .. } => "TLS failed",
+        .Cancelled => "cancelled",
+        .Short => "the connection closed",
+        .BadUrl { .. } | .Insecure { .. } | .BadRedirect { .. } | .Reply { .. } | .TooLarge { .. } => "the server can't speak HTTP/2",
+    }
+}
+
+priv fn dial(mut l: Line, end: u64) -> Dial
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } {
+    let by = std.num.min(end, plus_ms(std.sys.Clock.now(), l.times.connect_ms))
+    let h2 = http.H2Config { mode: .Streaming, max_streams: 1000, max_header_list: 16_384 }
+    match try http.H2Socket.connect(l.url, l.policy, l.roots, h2, by) {
+        .Err(e) => Dial.Unreachable(describe(e)),
+        .Ok(sock) => {
+            let first = poll(mut sock, by)
+            if first is .Ok(.Progress) {
+                keep(mut l, move sock)
+                l.settled = false
+                return .Up
+            }
+            http.H2Socket.close(move sock)
+            if first is .Ok(.Timeout) { Dial.Unreachable("timed out") } else { Dial.Broken }
+        },
+    }
+}
+
+/// Sends what is in the queue, over as many connections as it takes, until the time is up.
+priv fn deliver<J: ?Discard + Job>(mut l: Line, mut job: J, mut q: Queue)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } {
+    match move std.mem.replace(mut l.socket, .None) {
+        .Some(sock) => {
+            let fresh = std.sys.Clock.now() <= plus_ms(l.used_ns, l.times.idle_ms)
+            if fresh && still_good(mut sock) { keep(mut l, move sock) } else { http.H2Socket.close(move sock) }
+        },
+        .None => (),
+    }
+    loop {
+        if q.next == q.slots.len() || std.sys.Clock.now() >= q.end { break }
+        match move std.mem.replace(mut l.socket, .None) {
+            .Some(sock) => {
+                if drive(mut l, mut job, mut q, mut sock) { keep(mut l, move sock) } else { http.H2Socket.close(move sock) }
+            },
+            .None => {
+                // A server that keeps closing must not make an endless loop: the job hears nothing of what is left.
+                if q.dry >= MAX_DRY { break }
+                match dial(mut l, q.end) {
+                    .Up | .Broken => { q.dry += 1 },
+                    .Unreachable(detail) => {
+                        for i in q.next..q.slots.len() { job.no_connection(q.slots[i], detail) }
+                        break
+                    },
+                }
+            },
+        }
+    }
+}

@@ -33,13 +33,9 @@ pub struct Config {
 
 /// Sends notifications over one connection to Apple, which it opens when it is needed and keeps.
 pub linear struct Client {
-    priv config: Config
-    priv signer: Signer
-    priv roots: tls.TrustStore
-    priv socket: Option<http.H2Socket>
-    /// The server's limit of streams is known on this connection.
-    priv settled: bool = false
-    priv used_ns: u64
+    priv total_timeout_ms: u64
+    priv line: courier_wire.Line
+    priv work: Work
 }
 
 /// What happened for one device.
@@ -53,7 +49,14 @@ pub struct Delivery {
 /// trust: `tls.TrustStore.system()`.
 pub fn Client.open(move config: Config, p8: [u8], move roots: tls.TrustStore) -> Client fails { SetupError } {
     let signer = Signer.open(p8, config.key_id, config.team_id)?
-    Client { config, signer, roots, socket: .None, used_ns: 0 }
+    let (url, policy) = target(config)
+    let times = courier_wire.Times {
+        connect_ms: config.connect_timeout_ms,
+        answer_ms: config.answer_timeout_ms,
+        idle_ms: config.max_idle_ms,
+    }
+    let line = courier_wire.Line.new(url, policy, times, MAX_BODY, move roots)
+    Client { total_timeout_ms: config.total_timeout_ms, line, work: Work { signer, url, batch: no_batch() } }
 }
 
 /// Sends a notification to one device.
@@ -69,18 +72,17 @@ pub fn Client.send_many(mut c: Client, n: courier.apns.Notification, devices: Ve
     let prepared = n.prepare()?
     if devices.len() > 1 && !prepared.id.is_empty() { fail courier.apns.Invalid.IdForMany }
     if devices.is_empty() { return [] }
-    let batch = new_batch(move prepared, devices, plus_ms(std.sys.Clock.now(), c.config.total_timeout_ms))
-    deliver(mut c, mut batch)
-    c.used_ns = std.sys.Clock.now()
-    batch.out.clone()
+    let end = courier_wire.plus_ms(std.sys.Clock.now(), c.total_timeout_ms)
+    c.work.batch = new_batch(move prepared, devices)
+    let queue = c.work.batch.queue.clone()
+    c.line.run(mut c.work, queue, end)
+    std.mem.replace(mut c.work.batch, no_batch()).out.clone()
 }
 
 /// Closes the connection and wipes the key.
 pub fn Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
-    let Client { signer, socket, .. } = move c
-    match move socket {
-        .Some(s) => http.H2Socket.close(move s),
-        .None => (),
-    }
+    let Client { line, work, .. } = move c
+    courier_wire.Line.close(move line)
+    let Work { signer, .. } = move work
     Signer.close(move signer)
 }

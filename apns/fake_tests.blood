@@ -168,7 +168,7 @@ priv fn serve_connection(mut sock: http.H2Socket, mut saw: Saw, plan: Plan, stop
     let answered: u64 = 0
     let taken: u64 = 0
     while stop.load(.SeqCst) == 0 && std.sys.Clock.now() < until {
-        match move poll(mut sock, std.sys.Clock.now() + 5_000_000) {
+        match move courier_wire.poll(mut sock, std.sys.Clock.now() + 5_000_000) {
             .Err(stream) => if stream == 0 { return },
             .Ok(got) => match move got {
                 .Event(event) => match move event {
