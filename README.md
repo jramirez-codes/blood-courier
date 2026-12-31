@@ -153,7 +153,8 @@ After 3 tries that the server did not process, the outcome is `.TryLater`. The `
 ## How it behaves
 
 - One connection, opened when it is needed and kept.
-- It keeps to the server's limit of streams, the requests in flight at once.
+- It keeps to the server's limit of streams, the requests in flight at once. On a new connection the limit is not known yet, so the
+  first request goes alone, and the others wait for its answer or its timeout.
 - The times are fields of `courier_apns.Config`, in milliseconds:
 
   | Field | Default | |

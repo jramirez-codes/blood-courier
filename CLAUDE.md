@@ -20,8 +20,9 @@ Not for web browsers: `tedin7/blood-webpush` does that.
 - `tls.ecdsa_p256_sign` returns strict DER, not `r || s`. Its nonce is RFC 6979: the same key and digest give the same signature.
   `openssl dgst -verify` accepts it. `tls.ServerKey.from_pem` reads a PKCS#8 .p8 key, and `Show` of a `ServerKey` prints `<REDACTED>`.
 - `http.H2Socket` in `.Streaming` mode (read with `blood show`, and tried on localhost):
-  - It knows the server's stream limit only once SETTINGS arrived, and opens more streams than allowed before that. The first
-    `poll_stream` on a new connection answers `.Progress` for SETTINGS: wait for it before the first request.
+  - It knows the server's stream limit only once SETTINGS arrived, and opens more streams than allowed before that. `poll_stream`
+    answers `.Progress` for SETTINGS, but also for a part of a frame, and nothing says that SETTINGS arrived. The first `.Event`
+    proves it, because SETTINGS is the server's first frame: until then, have one stream open at a time.
   - At the limit, `open_stream` fails with `RefusedStream` on stream 0 and the connection stays good.
   - GOAWAY gives an event with `last`. Streams above `last` are dropped without an event of their own. Apple never took them.
   - `poll_stream` answers `.Timeout` when nothing came, and the connection stays good. A write that times out ends the connection.

@@ -170,9 +170,9 @@ test "GOAWAY in a batch: the rest goes over a new connection, each one once" {
 test "more GOAWAYs than dry connections allowed: answers in between keep the batch going" {
     provide { tls.Disabled } {
         provide { Local } {
-            let report = simple(Plan { max_streams: 2, drain_after: [2, 2, 2, 2, 2] }, 10)?
-            assert report.results[0].len() == 10 && all_sent(report.results[0])
-            for i in 0..10 { assert processed(report.saw, device(i)) == 1 }
+            let report = simple(Plan { max_streams: 2, drain_after: [3, 3, 3, 3, 3] }, 15)?
+            assert report.results[0].len() == 15 && all_sent(report.results[0])
+            for i in 0..15 { assert processed(report.saw, device(i)) == 1 }
             assert report.saw.conns == 5
         }
     }
@@ -181,15 +181,17 @@ test "more GOAWAYs than dry connections allowed: answers in between keep the bat
 test "what was open when the connection closed is not sent again" {
     provide { tls.Disabled } {
         provide { Local } {
-            let report = simple(Plan { max_streams: 3, close_after: [3] }, 10)?
+            let report = simple(Plan { max_streams: 3, close_after: [4] }, 10)?
             let results = report.results[0].clone()
             let lost: courier.apns.Outcome = .Unconfirmed { why: .ConnectionLost }
-            for i in 0..3 {
+            // The first request goes alone, and is answered before the others.
+            assert results[0].outcome is .Sent
+            for i in 1..4 {
                 assert results[i].outcome == lost
                 assert results[i].id.len() == 36
                 assert requests(report.saw, device(i)) == 1
             }
-            for i in 3..10 {
+            for i in 4..10 {
                 assert results[i].outcome is .Sent
                 assert processed(report.saw, device(i)) == 1
             }
@@ -279,6 +281,22 @@ test "a status that is missing or no number" {
     }
 }
 
+test "SETTINGS in two parts: only one request goes out before the limit is known" {
+    provide { tls.Disabled } {
+        provide { Local } {
+            // SETTINGS with MAX_CONCURRENT_STREAMS = 1, cut after 5 bytes. Then its rest, GOAWAY with last = 1, and the answer 200.
+            let settings: Vec<u8> = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1]
+            let later = settings[5..].to_vec()
+            for byte in [0u8, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0] { later.push(byte) }
+            for byte in raw_answer(b"\x88") { later.push(byte) }
+            let (results, _, connections, first) = talk_raw_rounds(settings[0..5].to_vec(), later, 0, Timing {}, [Round { devices: devices(3) }])?
+            assert count_headers(first) == 1
+            assert all_sent(results[0]) && results[0].len() == 3
+            assert connections == 3
+        }
+    }
+}
+
 test "garbage instead of HTTP/2 ends the call" {
     provide { tls.Disabled } {
         provide { Local } {
@@ -359,7 +377,7 @@ test "a connection that went silent is not used again" {
             let settings: Vec<u8> = [0, 0, 0, 4, 0, 0, 0, 0, 0]
             let rounds: Vec<Round> = [Round { devices: devices(1) }, Round { devices: [device(1)] }]
             let timing = Timing { answer_ms: 200 }
-            let (results, _, connections) = talk_raw_rounds(settings, raw_answer(b"\x88"), 1, timing, rounds)?
+            let (results, _, connections, _) = talk_raw_rounds(settings, raw_answer(b"\x88"), 1, timing, rounds)?
             assert outcomes(results[0]) == [.Unconfirmed { why: .Timeout }]
             assert all_sent(results[1]) && results[1].len() == 1
             assert connections == 2

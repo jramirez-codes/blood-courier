@@ -34,6 +34,8 @@ pub linear struct Client {
     priv signer: Signer
     priv roots: tls.TrustStore
     priv socket: Option<http.H2Socket>
+    /// The server's limit of streams is known on this connection.
+    priv settled: bool = false
     priv used_ns: u64
 }
 

@@ -282,11 +282,13 @@ priv fn serve(listener: std.os.Fd, plan: Plan, stop: std.sync.Atomic<u64>) -> Sa
 }
 
 /// For broken servers: takes connections, writes `greeting` to each and `bytes` a moment later, and reads until the client
-/// leaves. The first `mute` connections get only the greeting. Returns how many came.
-priv fn serve_raw(listener: std.os.Fd, greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, stop: std.sync.Atomic<u64>) -> u64
+/// leaves. The first `mute` connections get only the greeting. Returns how many came, and what the first one
+/// sent.
+priv fn serve_raw(listener: std.os.Fd, greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, stop: std.sync.Atomic<u64>) -> (u64, Vec<u8>)
     needs { std.sys.Net, std.sys.Clock } {
     let until = std.sys.Clock.now() + 20_000_000_000
     let held: u64 = 0
+    let first: Vec<u8> = []
     while next_connection(listener, stop, until) is .Some(fd) {
         held += 1
         std.sys.Net.send(fd, greeting) ?? ()
@@ -303,11 +305,25 @@ priv fn serve_raw(listener: std.os.Fd, greeting: Vec<u8>, bytes: Vec<u8>, mute: 
                     std.sys.Clock.sleep(std.time.millis(2))
                 },
             }
+            if held == 1 {
+                for byte in input.view_of() { first.push(byte) }
+            }
             input.clear()
         }
         std.sys.Net.close_quiet(move fd)
     }
-    held
+    (held, first)
+}
+
+/// How many HEADERS frames a client sent: its preface is 24 bytes, then come frames.
+priv fn count_headers(sent: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 24
+    while at + 9 <= sent.len() {
+        if sent[at + 3] == 1 { n += 1 }
+        at += 9 + sent[at].to_u64() * 65_536 + sent[at + 1].to_u64() * 256 + sent[at + 2].to_u64()
+    }
+    n
 }
 
 priv fn open_listener() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
@@ -414,12 +430,14 @@ priv fn talk(plan: Plan, timing: Timing, rounds: Vec<Round>, move roots: tls.Tru
 priv fn talk_raw(greeting: Vec<u8>, bytes: Vec<u8>, timing: Timing, count: u64) -> (Vec<Delivery>, u64, u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks }
     fails { std.sys.IoError } {
-    let (results, ms, connections) = talk_raw_rounds(greeting, bytes, 0, timing, [Round { devices: devices(count) }])?
+    let (results, ms, connections, _) = talk_raw_rounds(greeting, bytes, 0, timing, [Round { devices: devices(count) }])?
     (results.get_cloned(0) ?? [], ms, connections)
 }
 
-/// Like `talk_raw`, for several rounds and with `mute` silent connections first.
-priv fn talk_raw_rounds(greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, timing: Timing, rounds: Vec<Round>) -> (Vec<Vec<Delivery>>, u64, u64)
+/// Like `talk_raw`, for several rounds and with `mute` silent connections first. It also returns what the client
+/// sent on the first connection.
+priv fn talk_raw_rounds(greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, timing: Timing, rounds: Vec<Round>)
+    -> (Vec<Vec<Delivery>>, u64, u64, Vec<u8>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let listener = open_listener()?
@@ -432,7 +450,7 @@ priv fn talk_raw_rounds(greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, timing: Ti
         let sent: Option<Vec<Vec<Delivery>>> = try { send_rounds(port, false, timing, rounds, tls.TrustStore.new())? }
         let ms = (std.sys.Clock.now() - start) / 1_000_000
         stop.store(1, .SeqCst)
-        let connections = std.tasks.Task.join_ok(move server)
-        (sent ?? [], ms, connections)
+        let (connections, first) = std.tasks.Task.join_ok(move server)
+        (sent ?? [], ms, connections, first)
     }
 }

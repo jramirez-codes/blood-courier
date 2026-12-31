@@ -195,6 +195,8 @@ priv fn flushed(mut sock: http.H2Socket, deadline: u64) -> bool needs { std.sys.
 
 priv fn on_event(mut c: Client, mut b: Batch, mut sock: http.H2Socket, mut flights: Vec<Flight>, move event: http.H2StreamEvent)
     needs { std.sys.Clock } {
+    // SETTINGS is the first frame of every server, so the limit of streams is known by now.
+    c.settled = true
     match move event {
         .Headers { stream, headers, end_stream } => {
             let .Some(i) = find_flight(flights, stream) else { return }
@@ -267,7 +269,8 @@ priv fn drive(mut c: Client, mut b: Batch, mut sock: http.H2Socket) -> bool
         }
         if flights.is_empty() && (stale || sock.draining()) { return false }
 
-        while b.next < b.queue.len() && !stale && !sock.draining() {
+        // `.Progress` can be half a SETTINGS frame. Until an event shows that the server's limit is known, one request at a time.
+        while b.next < b.queue.len() && !stale && !sock.draining() && (c.settled || flights.is_empty()) {
             let slot = b.queue[b.next]
             let bearer = c.signer.current()
             match try sock.open_stream(request_headers(c.config, b, slot, bearer), false) {
@@ -390,6 +393,7 @@ priv fn dial(mut c: Client, end: u64) -> Dial
             let first = poll(mut sock, by)
             if first is .Ok(.Progress) {
                 keep(mut c, move sock)
+                c.settled = false
                 return .Up
             }
             http.H2Socket.close(move sock)
