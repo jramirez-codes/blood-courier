@@ -337,6 +337,8 @@ priv struct Round {
     pause_ms: u64 = 0
     /// How far the time of day is ahead in this round.
     shift_s: u64 = 0
+    /// Bytes of the body text; 0 for a notification with only a title.
+    body_len: u64 = 0
 }
 
 priv struct Report {
@@ -346,6 +348,12 @@ priv struct Report {
 }
 
 priv fn alert() -> courier.apns.Notification { courier.apns.Notification { topic: "com.example.test", title: "Hello" } }
+
+priv fn sized(body_len: u64) -> courier.apns.Notification {
+    let body = ""
+    for _ in 0..body_len { body.push("x") }
+    courier.apns.Notification { body, ..alert() }
+}
 
 priv fn test_client(port: u16, secure: bool, timing: Timing, move roots: tls.TrustStore) -> Client
     fails { SetupError, tls.CertWriteError } {
@@ -369,7 +377,7 @@ priv fn send_rounds(port: u16, secure: bool, timing: Timing, rounds: Vec<Round>,
     for round in rounds {
         if round.pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(round.pause_ms.to_i64())) }
         provide { std.sys.Clock.Shift(round.shift_s) } {
-            results.push(client.send_many(alert(), round.devices)?)
+            results.push(client.send_many(sized(round.body_len), round.devices)?)
         }
     }
     results

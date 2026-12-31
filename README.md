@@ -60,7 +60,7 @@ pub fn main() -> u8 fails { std.sys.IoError, tls.Error, courier_apns.SetupError,
         if delivery.outcome == .Sent {
             0
         } else {
-            std.sys.Stdio.eprintln("not sent: ${delivery.outcome}")
+            std.sys.Stdio.eprintln("no success: ${delivery.outcome}")
             1
         }
     }
@@ -146,7 +146,9 @@ Only when Apple certainly did not take the notification:
 
 - the server refused the stream (`REFUSED_STREAM`),
 - the server said with `GOAWAY` that it was not processed, or
-- Apple answered `ExpiredProviderToken` and the token could be renewed.
+- Apple answered `ExpiredProviderToken` and the token could be renewed (once for each device).
+
+After 3 tries that the server did not process, the outcome is `.TryLater`. The `apns-id` stays the same when it is sent again.
 
 ## How it behaves
 

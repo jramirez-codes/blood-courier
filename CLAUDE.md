@@ -26,6 +26,10 @@ Not for web browsers: `tedin7/blood-webpush` does that.
   - GOAWAY gives an event with `last`. Streams above `last` are dropped without an event of their own. Apple never took them.
   - `poll_stream` answers `.Timeout` when nothing came, and the connection stays good. A write that times out ends the connection.
   - `H2Error` with a stream other than 0 ends that stream only. An EOF with open streams is an `H2Error` on stream 0.
+  - `poll_stream` with a deadline of now reads nothing: give it at least 1 ms. It also flushes with that deadline, and a flush that
+    fails ends the connection: call `flush` with a longer deadline first.
+  - `send_data` queues what the flow-control windows don't take, up to `max_buffered` (8 MiB) for a connection.
+- `tls.open_server` refused an identity with the name `127.0.0.1`. Without names it works.
 - `H2Socket.connect` refuses private addresses unless `H2Policy.allow_private_ips`, and `http://` unless `allow_http`.
 - TLS needs a layer for `tls.Tls`: `tls.Unaudited` (pure Blood, not audited) or `tls.awslc.Live` (FFI).
 - `http.parse_retry_after_ns` reads both forms of Retry-After: seconds and a date.

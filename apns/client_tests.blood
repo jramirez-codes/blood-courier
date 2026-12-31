@@ -82,6 +82,18 @@ test "50 devices on a server that allows 3 streams use one connection" {
     }
 }
 
+test "200 large notifications fill the connection's window, and each one arrives whole" {
+    provide { tls.Disabled } {
+        provide { Local } {
+            let rounds: Vec<Round> = [Round { devices: devices(200), body_len: 4000 }]
+            let report = talk(Plan { max_streams: 100 }, Timing { answer_ms: 5000, total_ms: 10_000 }, rounds, tls.TrustStore.new())?
+            assert report.results[0].len() == 200 && all_sent(report.results[0])
+            assert report.saw.seen.len() == 200 && report.saw.conns == 1
+            for s in report.saw.seen { assert s.processed && s.body.len() > 4000 }
+        }
+    }
+}
+
 test "mixed answers each land at their device" {
     provide { tls.Disabled } {
         provide { Local } {
