@@ -61,11 +61,13 @@ pub fn Client.send(mut c: Client, n: courier.apns.Notification, device: str) -> 
 /// Sends a notification to many devices at the same time. The answer has one entry for each device, in the same order.
 pub fn Client.send_many(mut c: Client, n: courier.apns.Notification, devices: Vec<str>) -> Vec<Delivery>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } fails { courier.apns.Invalid } {
-    let _ = n.prepare()?
+    let prepared = n.prepare()?
+    if devices.len() > 1 && !prepared.id.is_empty() { fail courier.apns.Invalid.IdForMany }
+    if devices.is_empty() { return [] }
+    let batch = new_batch(move prepared, devices, plus_ms(std.sys.Clock.now(), c.config.total_timeout_ms))
+    deliver(mut c, mut batch)
     c.used_ns = std.sys.Clock.now()
-    let out: Vec<Delivery> = []
-    for _d in devices { out.push(Delivery { id: "", outcome: .TryLater { why: .NotSent, after_s: .None } }) }
-    out
+    batch.out.clone()
 }
 
 /// Closes the connection and wipes the key.
