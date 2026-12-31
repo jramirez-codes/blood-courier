@@ -1,0 +1,137 @@
+namespace courier.apns
+
+priv fn read(status: u16, body: str) -> Outcome { read_answer(status, body, .None) }
+
+priv fn refusal(move reason: Reason) -> Outcome { .Refused { status: 400, reason } }
+
+test "200 is sent, whatever the body is" {
+    assert read(200, "") == .Sent
+    assert read(200, "not json") == .Sent
+    assert read(200, r#"{"reason":"BadTopic"}"#) == .Sent
+}
+
+test "other 1xx and 2xx and statuses out of range are not understood" {
+    let statuses: Vec<u16> = [0, 99, 100, 199, 201, 204, 299, 600, 65535]
+    for status in statuses {
+        assert read(status, "") == .Unconfirmed(.BrokenAnswer)
+    }
+}
+
+test "410 says that the device is gone" {
+    let body = r#"{"reason":"Unregistered","timestamp":1700000000123}"#
+    assert read(410, body) == .DeviceGone { since_ms: .Some(1700000000123) }
+    assert read(410, "") == .DeviceGone { since_ms: .None }
+    assert read(410, "{") == .DeviceGone { since_ms: .None }
+}
+
+test "429 and 5xx are worth another try" {
+    assert read_answer(429, r#"{"reason":"TooManyRequests"}"#, .Some(7))
+        == .TryLater { why: .Answered { status: 429, reason: .TooManyRequests }, after_s: .Some(7) }
+    assert read(500, "") == .TryLater { why: .Answered { status: 500, reason: .Unreadable }, after_s: .None }
+    assert read(599, r#"{"reason":"Shutdown"}"#)
+        == .TryLater { why: .Answered { status: 599, reason: .Shutdown }, after_s: .None }
+}
+
+test "other 3xx and 4xx are refusals" {
+    assert read(300, "") == .Refused { status: 300, reason: .Unreadable }
+    assert read(403, r#"{"reason":"ExpiredProviderToken"}"#) == .Refused { status: 403, reason: .ExpiredProviderToken }
+    assert read(499, "") == .Refused { status: 499, reason: .Unreadable }
+}
+
+test "every named reason is known by its name" {
+    let all: Vec<(str, Reason)> = [
+        ("BadCollapseId", .BadCollapseId),
+        ("BadDeviceToken", .BadDeviceToken),
+        ("BadExpirationDate", .BadExpirationDate),
+        ("BadMessageId", .BadMessageId),
+        ("BadPriority", .BadPriority),
+        ("BadTopic", .BadTopic),
+        ("DeviceTokenNotForTopic", .DeviceTokenNotForTopic),
+        ("DuplicateHeaders", .DuplicateHeaders),
+        ("IdleTimeout", .IdleTimeout),
+        ("InvalidPushType", .InvalidPushType),
+        ("MissingDeviceToken", .MissingDeviceToken),
+        ("MissingTopic", .MissingTopic),
+        ("PayloadEmpty", .PayloadEmpty),
+        ("TopicDisallowed", .TopicDisallowed),
+        ("BadCertificate", .BadCertificate),
+        ("BadCertificateEnvironment", .BadCertificateEnvironment),
+        ("ExpiredProviderToken", .ExpiredProviderToken),
+        ("Forbidden", .Forbidden),
+        ("InvalidProviderToken", .InvalidProviderToken),
+        ("MissingProviderToken", .MissingProviderToken),
+        ("UnrelatedKeyIdInToken", .UnrelatedKeyIdInToken),
+        ("BadEnvironmentKeyIdInToken", .BadEnvironmentKeyIdInToken),
+        ("BadPath", .BadPath),
+        ("MethodNotAllowed", .MethodNotAllowed),
+        ("ExpiredToken", .ExpiredToken),
+        ("Unregistered", .Unregistered),
+        ("PayloadTooLarge", .PayloadTooLarge),
+        ("TooManyProviderTokenUpdates", .TooManyProviderTokenUpdates),
+        ("TooManyRequests", .TooManyRequests),
+        ("InternalServerError", .InternalServerError),
+        ("ServiceUnavailable", .ServiceUnavailable),
+        ("Shutdown", .Shutdown),
+    ]
+    for pair in all {
+        assert Reason.from_name(pair.0) == pair.1
+    }
+}
+
+test "an unknown reason keeps its letters and digits" {
+    assert Reason.from_name("SomethingNew2") == .Other("SomethingNew2")
+    assert Reason.from_name("badtopic") == .Other("badtopic")
+}
+
+test "a hostile reason is cut down" {
+    let long = ""
+    for _ in 0..200 {
+        long.push("a")
+    }
+    assert Reason.from_name(long) is .Other(name) && name.len() == 64
+    assert read(400, r#"{"reason":"a\r\nb \"c\" é"}"#) == refusal(.Other("abc"))
+    assert read(400, r#"{"reason":"\"\n -"}"#) == refusal(.Unreadable)
+    assert read(400, r#"{"reason":""}"#) == refusal(.Unreadable)
+}
+
+test "a body that can't be read gives no reason" {
+    let bodies = ["", "{", r#"{"reason":"BadTopic""#, "[]", r#"["BadTopic"]"#, "\"BadTopic\"", "null", r#"{"reason":"BadTopic"} x"#]
+    for body in bodies {
+        assert read(400, body) == refusal(.Unreadable)
+    }
+    assert read(400, r#"{"reason":5}"#) == refusal(.Unreadable)
+    let not_utf8: Vec<u8> = [255, 254, 123]
+    assert read_answer(400, not_utf8, .None) == refusal(.Unreadable)
+}
+
+test "a body over 4096 bytes is not read" {
+    let body = r#"{"reason":"BadTopic","timestamp":5}"#
+    while body.len() < 4096 {
+        body.push(" ")
+    }
+    assert read(400, body) == refusal(.BadTopic)
+    body.push(" ")
+    assert read(400, body) == refusal(.Unreadable)
+    assert read(410, body) == .DeviceGone { since_ms: .None }
+    while body.len() < 5000 {
+        body.push(" ")
+    }
+    assert read(400, body) == refusal(.Unreadable)
+}
+
+test "a timestamp that is no whole number is left out, and the reason stays" {
+    let stamps = ["\"1700000000000\"", "-1", "1.5", "99999999999999999999999999", "true", "{}", "null"]
+    for stamp in stamps {
+        let body = "{\"reason\":\"Unregistered\",\"timestamp\":$stamp}"
+        assert read(410, body) == .DeviceGone { since_ms: .None }
+        assert read(400, body) == refusal(.Unregistered)
+    }
+}
+
+test "a body nested 10,000 deep is refused without a trap" {
+    let body = "{\"a\":"
+    for _ in 0..2000 {
+        body.push("[[[[[")
+    }
+    assert read(400, body) == refusal(.Unreadable)
+}

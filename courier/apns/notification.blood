@@ -96,7 +96,26 @@ pub enum Invalid {
 }
 
 /// What is wrong, in a sentence.
-pub fn Invalid.text(why: Invalid) -> str { "$why" }
+pub fn Invalid.text(why: Invalid) -> str {
+    match why {
+        .Topic => "The topic must be 1 to 255 characters from A-Z, a-z, 0-9, '.', '-' and '_': use the app's bundle id.",
+        .TopicForType => "A VoIP push needs a topic that ends in '.voip', and an alert or background push must not have one.",
+        .NothingToShow => "An alert push needs a title, subtitle, body, badge or sound; use a background push to show nothing.",
+        .BackgroundShows => "A background push must not have a title, subtitle, body, badge or sound; use an alert push to show them.",
+        .BackgroundWithoutContentAvailable => "A background push needs content_available set to true.",
+        .BackgroundPriority => "A background push can only have the priority Considerate (5): set that or leave the priority out.",
+        .MutableWithoutAlert => "mutable_content needs a title, subtitle or body for the app to change.",
+        .CustomNotJson { at } => "The custom data is not JSON (or nests over 128 deep) at byte $at: give the text of one JSON object.",
+        .CustomNotObject => "The custom data is JSON but not an object: wrap it in braces under a name of your own.",
+        .CustomHasAps => "The custom data has a field 'aps', which belongs to Apple: give your field another name.",
+        .CollapseIdTooLong { bytes } => "The collapse id is $bytes bytes long: at most $MAX_COLLAPSE_ID are allowed.",
+        .CollapseId => "The collapse id may only hold visible ASCII characters, without spaces or line breaks.",
+        .Id => "The id must be a UUID in the 36-character form 8-4-4-4-12, or empty to have one made.",
+        .IdForMany => "One id can't name notifications to several devices: leave the id empty to have one made for each.",
+        .TooLarge { bytes, max } => "The payload is $bytes bytes long: Apple accepts at most $max for this kind of notification.",
+        .DeviceToken => "The device token must be 64 to 200 hexadecimal digits, an even number of them.",
+    }
+}
 
 /// A notification that was checked: what goes to Apple for each device.
 pub struct Prepared {
@@ -110,12 +129,174 @@ pub struct Prepared {
 
 /// Checks a notification and builds its payload and headers.
 pub fn Notification.prepare(n: Notification) -> Prepared fails { Invalid } {
-    if n.topic.is_empty() { fail Invalid.Topic }
-    Prepared { payload: [], headers: [], id: n.id.clone() }
+    check_topic(n)?
+    check_content(n)?
+    check_collapse_id(n.collapse_id)?
+    let id = lower_id(n.id)?
+    let fields = custom_fields(n.custom)?
+    let payload = build_payload(n, fields)
+    let max = if n.push_type == .Voip { MAX_VOIP_PAYLOAD } else { MAX_PAYLOAD }
+    if payload.len() > max { fail Invalid.TooLarge { bytes: payload.len(), max } }
+    Prepared { payload, headers: build_headers(n), id }
 }
 
 /// Checks a device token, and answers it in lowercase as it stands in the path of a request.
 pub fn device_token(text: str) -> str fails { Invalid } {
-    if text.is_empty() { fail Invalid.DeviceToken }
-    text.clone()
+    let len = text.len()
+    if len < 64 || len > 200 || len % 2 != 0 { fail Invalid.DeviceToken }
+    for i in 0..len {
+        if !std.text.is_ascii_hexdigit(text.byte(i)) { fail Invalid.DeviceToken }
+    }
+    std.text.ascii_lower_str(text)
+}
+
+priv fn check_topic(n: Notification) fails { Invalid } {
+    let len = n.topic.len()
+    if len == 0 || len > 255 { fail Invalid.Topic }
+    for i in 0..len {
+        let b = n.topic.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_') { fail Invalid.Topic }
+    }
+    if n.topic.ends_with(".voip") != (n.push_type == .Voip) { fail Invalid.TopicForType }
+}
+
+priv fn check_content(n: Notification) fails { Invalid } {
+    let alert = has_alert(n)
+    let shows = alert || n.badge.is_some() || !n.sound.is_empty()
+    match n.push_type {
+        .Alert => {
+            if !shows { fail Invalid.NothingToShow }
+        }
+        .Background => {
+            if shows { fail Invalid.BackgroundShows }
+            if !n.content_available { fail Invalid.BackgroundWithoutContentAvailable }
+            if n.priority is .Some(p) && p != .Considerate { fail Invalid.BackgroundPriority }
+        }
+        .Voip => {}
+    }
+    if n.mutable_content && !alert { fail Invalid.MutableWithoutAlert }
+}
+
+priv fn has_alert(n: Notification) -> bool { !n.title.is_empty() || !n.subtitle.is_empty() || !n.body.is_empty() }
+
+priv fn check_collapse_id(id: str) fails { Invalid } {
+    if id.len() > MAX_COLLAPSE_ID { fail Invalid.CollapseIdTooLong { bytes: id.len() } }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b < '!' || b > '~' { fail Invalid.CollapseId }
+    }
+}
+
+priv fn lower_id(id: str) -> str fails { Invalid } {
+    if id.is_empty() { return "" }
+    let uuid = std.Uuid.parse(id) catch { std.Malformed { .. } => { fail Invalid.Id } }
+    uuid.text()
+}
+
+/// Where the text after the one JSON value at the start of `src` begins, whitespace skipped: `src.len()` if there is none.
+priv fn after_value(src: [u8]) -> u64 fails { std.json.Bad } {
+    let c = std.json.Cursor.new(src)
+    c.skip_value()?
+    loop (i: u64 = c.offset()) {
+        if i >= src.len() || !(src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r') { break i }
+        continue(i + 1)
+    }
+}
+
+/// The fields of the object `custom` as they stand, without the braces.
+priv fn custom_fields(custom: str) -> Vec<u8> fails { Invalid } {
+    if custom.is_empty() { return [] }
+    try { read_fields(custom)? } catch {
+        std.json.Bad { at, .. } => { fail Invalid.CustomNotJson { at } }
+        e => { fail e }
+    }
+}
+
+priv fn read_fields(custom: str) -> Vec<u8> fails { Invalid, std.json.Bad } {
+    let end = after_value(custom)?
+    if end < custom.len() { fail Invalid.CustomNotJson { at: end } }
+    let object = std.json.Cursor.new(custom)
+    if !(object.kind()? is .Object) { fail Invalid.CustomNotObject }
+    let out = std.bytes.Bytes.new()
+    while object.next_field()? is .Some(field) {
+        if field.key_str()? == "aps" { fail Invalid.CustomHasAps }
+        if !out.is_empty() { out.push_byte(',') }
+        out.push_byte('"')
+        out.push_bytes(field.key_raw)
+        out.push_str("\":")
+        out.push_bytes(field.value.raw()?)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn build_payload(n: Notification, fields: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"aps\":{")
+    let start = out.len()
+    if has_alert(n) {
+        push_name(mut out, start, "alert")
+        out.push_byte('{')
+        let inner = out.len()
+        push_text_member(mut out, inner, "title", n.title)
+        push_text_member(mut out, inner, "subtitle", n.subtitle)
+        push_text_member(mut out, inner, "body", n.body)
+        out.push_byte('}')
+    }
+    if n.badge is .Some(badge) {
+        push_name(mut out, start, "badge")
+        out.push_u64(badge.to_u64())
+    }
+    push_text_member(mut out, start, "sound", n.sound)
+    push_text_member(mut out, start, "category", n.category)
+    push_text_member(mut out, start, "thread-id", n.thread_id)
+    if n.content_available {
+        push_name(mut out, start, "content-available")
+        out.push_byte('1')
+    }
+    if n.mutable_content {
+        push_name(mut out, start, "mutable-content")
+        out.push_byte('1')
+    }
+    out.push_byte('}')
+    if !fields.is_empty() {
+        out.push_byte(',')
+        out.push_bytes(fields)
+    }
+    out.push_byte('}')
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Starts a member of the object whose first member begins at `start`. `name` needs no escaping.
+priv fn push_name(mut out: std.bytes.Bytes, start: u64, name: str) {
+    if out.len() > start { out.push_byte(',') }
+    out.push_byte('"')
+    out.push_str(name)
+    out.push_str("\":")
+}
+
+priv fn push_text_member(mut out: std.bytes.Bytes, start: u64, name: str, value: str) {
+    if value.is_empty() { return }
+    push_name(mut out, start, name)
+    std.json.push_str(mut out, value)
+}
+
+priv fn build_headers(n: Notification) -> Vec<(str, str)> {
+    let push_type = match n.push_type {
+        .Alert => "alert",
+        .Background => "background",
+        .Voip => "voip",
+    }
+    let fallback: Priority = if n.push_type == .Background { .Considerate } else { .Immediate }
+    let priority = match n.priority ?? fallback {
+        .Immediate => "10",
+        .Considerate => "5",
+        .Low => "1",
+    }
+    let headers: Vec<(str, str)> = []
+    headers.push(("apns-topic", n.topic.clone()))
+    headers.push(("apns-push-type", push_type))
+    headers.push(("apns-priority", priority))
+    if n.expiration is .Some(at) { headers.push(("apns-expiration", "$at")) }
+    if !n.collapse_id.is_empty() { headers.push(("apns-collapse-id", n.collapse_id.clone())) }
+    headers
 }

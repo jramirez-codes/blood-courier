@@ -84,9 +84,88 @@ pub enum Outcome {
 }
 
 /// The reason with this name in Apple's answers.
-pub fn Reason.from_name(name: str) -> Reason { .Other(name.clone()) }
+pub fn Reason.from_name(name: str) -> Reason {
+    match name {
+        "BadCollapseId" => .BadCollapseId,
+        "BadDeviceToken" => .BadDeviceToken,
+        "BadExpirationDate" => .BadExpirationDate,
+        "BadMessageId" => .BadMessageId,
+        "BadPriority" => .BadPriority,
+        "BadTopic" => .BadTopic,
+        "DeviceTokenNotForTopic" => .DeviceTokenNotForTopic,
+        "DuplicateHeaders" => .DuplicateHeaders,
+        "IdleTimeout" => .IdleTimeout,
+        "InvalidPushType" => .InvalidPushType,
+        "MissingDeviceToken" => .MissingDeviceToken,
+        "MissingTopic" => .MissingTopic,
+        "PayloadEmpty" => .PayloadEmpty,
+        "TopicDisallowed" => .TopicDisallowed,
+        "BadCertificate" => .BadCertificate,
+        "BadCertificateEnvironment" => .BadCertificateEnvironment,
+        "ExpiredProviderToken" => .ExpiredProviderToken,
+        "Forbidden" => .Forbidden,
+        "InvalidProviderToken" => .InvalidProviderToken,
+        "MissingProviderToken" => .MissingProviderToken,
+        "UnrelatedKeyIdInToken" => .UnrelatedKeyIdInToken,
+        "BadEnvironmentKeyIdInToken" => .BadEnvironmentKeyIdInToken,
+        "BadPath" => .BadPath,
+        "MethodNotAllowed" => .MethodNotAllowed,
+        "ExpiredToken" => .ExpiredToken,
+        "Unregistered" => .Unregistered,
+        "PayloadTooLarge" => .PayloadTooLarge,
+        "TooManyProviderTokenUpdates" => .TooManyProviderTokenUpdates,
+        "TooManyRequests" => .TooManyRequests,
+        "InternalServerError" => .InternalServerError,
+        "ServiceUnavailable" => .ServiceUnavailable,
+        "Shutdown" => .Shutdown,
+        _ => unknown_reason(name),
+    }
+}
 
 /// Reads Apple's answer. `body` is untrusted, and may be cut off. `after_s` is the Retry-After header in seconds.
 pub fn read_answer(status: u16, body: [u8], after_s: Option<u64>) -> Outcome {
-    if status == 200 && body.len() == 0 && after_s is .None { .Sent } else { .Unconfirmed(.BrokenAnswer) }
+    if status == 200 { return .Sent }
+    if status < 300 || status > 599 { return .Unconfirmed(.BrokenAnswer) }
+    let said = try { read_body(body)? } catch { std.json.Bad { .. } => unreadable_body() }
+    if status == 410 { return .DeviceGone { since_ms: said.since_ms } }
+    if status == 429 || status >= 500 { return .TryLater { why: .Answered { status, reason: said.reason.clone() }, after_s } }
+    .Refused { status, reason: said.reason.clone() }
+}
+
+/// The most bytes of an answer that are read. Apple's are far shorter.
+priv const MAX_ANSWER: u64 = 4096
+/// The most characters kept of a reason that isn't known.
+priv const MAX_REASON_NAME: u64 = 64
+
+priv struct AnswerBody {
+    reason: Reason
+    since_ms: Option<u64>
+}
+
+priv fn unreadable_body() -> AnswerBody { AnswerBody { reason: .Unreadable, since_ms: .None } }
+
+priv fn read_body(body: [u8]) -> AnswerBody fails { std.json.Bad } {
+    if body.len() > MAX_ANSWER || after_value(body)? < body.len() { return unreadable_body() }
+    let object = std.json.Cursor.new(body)
+    if !(object.kind()? is .Object) { return unreadable_body() }
+    // A field of the wrong type says nothing, and the other one still counts.
+    let name = try { object.opt_str("reason")? } catch { std.json.Bad { .. } => .None }
+    let since_ms = try { object.opt_u64("timestamp")? } catch { std.json.Bad { .. } => .None }
+    let reason: Reason = match name {
+        .Some(text) => Reason.from_name(text),
+        .None => .Unreadable,
+    }
+    AnswerBody { reason, since_ms }
+}
+
+priv fn unknown_reason(name: str) -> Reason {
+    let kept = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        if kept.len() == MAX_REASON_NAME { break }
+        let b = name.byte(i)
+        if std.text.is_ascii_alnum(b) { kept.push_byte(b) }
+    }
+    if kept.is_empty() { return .Unreadable }
+    // ASCII letters and digits are always UTF-8.
+    try { .Other(kept.to_str()?) } catch { std.Malformed { .. } => .Unreadable }
 }

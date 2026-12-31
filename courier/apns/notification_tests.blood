@@ -1,0 +1,234 @@
+namespace courier.apns
+
+priv const APP: str = "com.example.app"
+
+priv fn alert() -> Notification { Notification { topic: APP, title: "Hi" } }
+
+priv fn background() -> Notification { Notification { topic: APP, push_type: .Background, content_available: true } }
+
+priv fn voip() -> Notification { Notification { topic: "com.example.app.voip", push_type: .Voip } }
+
+priv fn refused(n: Notification) -> Option<Invalid> { (try n.prepare()).err() }
+
+priv fn repeated(part: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times {
+        out.push(part)
+    }
+    out
+}
+
+priv fn payload_of(n: Notification) -> str fails { Invalid, std.Malformed } {
+    std.text.from_utf8(n.prepare()?.payload)?
+}
+
+priv fn header_text(n: Notification) -> str fails { Invalid } {
+    let out = ""
+    for h in n.prepare()?.headers {
+        out.push("${h.0}: ${h.1}\n")
+    }
+    out
+}
+
+test "the payload of an alert with every field" {
+    let n = Notification {
+        topic: APP,
+        title: "T",
+        subtitle: "S",
+        body: "B",
+        badge: .Some(3),
+        sound: "default",
+        category: "C",
+        thread_id: "th",
+        content_available: true,
+        mutable_content: true,
+        custom: r#" {"a": 1, "b":{"c":[true,null]}} "#,
+    }
+    assert payload_of(n)?
+        == r#"{"aps":{"alert":{"title":"T","subtitle":"S","body":"B"},"badge":3,"sound":"default","category":"C","thread-id":"th","content-available":1,"mutable-content":1},"a":1,"b":{"c":[true,null]}}"#
+}
+
+test "only the texts that are set are in the alert" {
+    assert payload_of(Notification { topic: APP, subtitle: "S" })? == r#"{"aps":{"alert":{"subtitle":"S"}}}"#
+    assert payload_of(Notification { topic: APP, badge: .Some(0) })? == r#"{"aps":{"badge":0}}"#
+}
+
+test "the payload of a background push" {
+    assert payload_of(background())? == r#"{"aps":{"content-available":1}}"#
+}
+
+test "the payload of a voip push with custom data only" {
+    assert payload_of(Notification { topic: "com.example.app.voip", push_type: .Voip,custom: r#"{"call":"abc"}"# })? == r#"{"aps":{},"call":"abc"}"#
+}
+
+test "a voip push needs nothing at all" {
+    assert payload_of(voip())? == r#"{"aps":{}}"#
+}
+
+test "an empty custom object adds nothing" {
+    assert payload_of(Notification { topic: APP, title: "Hi",custom: "{}" })? == r#"{"aps":{"alert":{"title":"Hi"}}}"#
+}
+
+test "custom keys stay as they were written" {
+    assert payload_of(Notification { topic: "com.example.app.voip", push_type: .Voip,custom: r#"{"\u0061":"\n"}"# })? == r#"{"aps":{},"\u0061":"\n"}"#
+}
+
+test "a title comes back unchanged from the payload" {
+    let title = "q\" b\\ c\u{1} t\t n\n r\r e 😀 é </"
+    let made = Notification { topic: APP, title: title.clone() }.prepare()?
+    let back = std.json.Cursor.new(made.payload).field("aps")?.field("alert")?.field("title")?.as_str()?
+    assert back == title
+}
+
+test "the headers of an alert" {
+    assert header_text(alert())? == "apns-topic: com.example.app\napns-push-type: alert\napns-priority: 10\n"
+}
+
+test "the headers of a background push" {
+    let want = "apns-topic: com.example.app\napns-push-type: background\napns-priority: 5\n"
+    assert header_text(background())? == want
+    assert header_text(Notification { topic: APP, push_type: .Background, content_available: true,priority: .Some(.Considerate) })? == want
+}
+
+test "the headers of a voip push" {
+    assert header_text(voip())? == "apns-topic: com.example.app.voip\napns-push-type: voip\napns-priority: 10\n"
+}
+
+test "each priority has its number" {
+    assert header_text(Notification { topic: APP, title: "Hi",priority: .Some(.Immediate) })?.contains("apns-priority: 10\n")
+    assert header_text(Notification { topic: APP, title: "Hi",priority: .Some(.Considerate) })?.contains("apns-priority: 5\n")
+    assert header_text(Notification { topic: APP, title: "Hi",priority: .Some(.Low) })?.contains("apns-priority: 1\n")
+}
+
+test "expiration and collapse id follow, and expiration 0 is sent" {
+    let n = Notification { topic: APP, title: "Hi",expiration: .Some(0), collapse_id: "game-1" }
+    assert header_text(n)?.ends_with("apns-priority: 10\napns-expiration: 0\napns-collapse-id: game-1\n")
+}
+
+test "the id comes back in lowercase and is no header" {
+    let made = Notification { topic: APP, title: "Hi",id: "123E4567-E89B-12D3-A456-4266141740AF" }.prepare()?
+    assert made.id == "123e4567-e89b-12d3-a456-4266141740af"
+    assert made.headers.len() == 3
+}
+
+test "topics" {
+    assert refused(Notification { topic: "", title: "x" }) == .Some(.Topic)
+    assert refused(Notification { topic: "a b", title: "x" }) == .Some(.Topic)
+    assert refused(Notification { topic: "a/b", title: "x" }) == .Some(.Topic)
+    assert refused(Notification { topic: repeated("a", 256), title: "x" }) == .Some(.Topic)
+    assert refused(Notification { topic: repeated("a", 255), title: "x" }) == .None
+    assert refused(Notification { topic: "A-z_0.9", title: "x" }) == .None
+}
+
+test "the topic has to fit the push type" {
+    assert refused(Notification { topic: APP, push_type: .Voip }) == .Some(.TopicForType)
+    assert refused(Notification { topic: "a.voip", title: "x" }) == .Some(.TopicForType)
+    assert refused(Notification { topic: "a.voip", push_type: .Background, content_available: true }) == .Some(.TopicForType)
+}
+
+test "what each push type may show" {
+    assert refused(Notification { topic: APP }) == .Some(.NothingToShow)
+    assert refused(Notification { topic: APP, sound: "default" }) == .None
+    assert refused(Notification { topic: APP, push_type: .Background, content_available: true,badge: .Some(1) }) == .Some(.BackgroundShows)
+    assert refused(Notification { topic: APP, push_type: .Background, content_available: true,sound: "default" }) == .Some(.BackgroundShows)
+    assert refused(Notification { topic: APP, push_type: .Background, content_available: true,body: "x" }) == .Some(.BackgroundShows)
+    assert refused(Notification { topic: APP, push_type: .Background }) == .Some(.BackgroundWithoutContentAvailable)
+    assert refused(Notification { topic: APP, push_type: .Background, content_available: true,priority: .Some(.Immediate) }) == .Some(.BackgroundPriority)
+    assert refused(Notification { topic: APP, push_type: .Background, content_available: true,priority: .Some(.Low) }) == .Some(.BackgroundPriority)
+    assert refused(Notification { topic: APP, sound: "default", mutable_content: true }) == .Some(.MutableWithoutAlert)
+}
+
+test "collapse ids" {
+    assert refused(Notification { topic: APP, title: "Hi",collapse_id: repeated("a", 64) }) == .None
+    assert refused(Notification { topic: APP, title: "Hi",collapse_id: repeated("a", 65) }) == .Some(.CollapseIdTooLong { bytes: 65 })
+    assert refused(Notification { topic: APP, title: "Hi",collapse_id: "a b" }) == .Some(.CollapseId)
+    assert refused(Notification { topic: APP, title: "Hi",collapse_id: "a\r\nx" }) == .Some(.CollapseId)
+    assert refused(Notification { topic: APP, title: "Hi",collapse_id: "é" }) == .Some(.CollapseId)
+}
+
+test "ids that are no UUID" {
+    assert refused(Notification { topic: APP, title: "Hi",id: "abc" }) == .Some(.Id)
+    assert refused(Notification { topic: APP, title: "Hi",id: "123e4567e89b12d3a456426614174000" }) == .Some(.Id)
+    assert refused(Notification { topic: APP, title: "Hi",id: "123e4567-e89b-12d3-a456-42661417400g" }) == .Some(.Id)
+}
+
+test "custom data that is not an object of your own" {
+    assert refused(Notification { topic: APP, title: "Hi",custom: "[1]" }) == .Some(.CustomNotObject)
+    assert refused(Notification { topic: APP, title: "Hi",custom: "\"a\"" }) == .Some(.CustomNotObject)
+    assert refused(Notification { topic: APP, title: "Hi",custom: r#"{"aps":1}"# }) == .Some(.CustomHasAps)
+    assert refused(Notification { topic: APP, title: "Hi",custom: r#"{"a":1,"\u0061ps":{}}"# }) == .Some(.CustomHasAps)
+    assert refused(Notification { topic: APP, title: "Hi",custom: r#"{"a":{"aps":1}}"# }) == .None
+}
+
+test "custom data that is not JSON" {
+    assert refused(Notification { topic: APP, title: "Hi",custom: "{} x" }) == .Some(.CustomNotJson { at: 3 })
+    assert refused(Notification { topic: APP, title: "Hi",custom: "{}{}" }) == .Some(.CustomNotJson { at: 2 })
+    let bad = [r#"{"a":1"#, r#"{"a":"#, r#"{"a"#, "{", " ", r#"{"a":1,}"#, r#"{"a":[1,{"b":tru}]}"#, r#"{"a":"\u12"}"#, r#"{"\q":1}"#]
+    for text in bad {
+        assert refused(Notification { topic: APP, title: "Hi",custom: text.clone() }) is .Some(.CustomNotJson { .. })
+    }
+}
+
+test "custom data nested 10,000 deep is refused without a trap" {
+    let deep = "{\"a\":${repeated("[", 10000)}${repeated("]", 10000)}}"
+    assert refused(Notification { topic: APP, title: "Hi",custom: deep }) is .Some(.CustomNotJson { .. })
+    assert refused(Notification { topic: APP, title: "Hi",custom: repeated("[", 10000) }) is .Some(.CustomNotJson { .. })
+}
+
+test "the payload of an ordinary push has at most 4096 bytes" {
+    // 29 bytes are around the body.
+    let fits = Notification { topic: APP, body: repeated("a", 4067) }
+    assert fits.prepare()?.payload.len() == 4096
+    let over = Notification { topic: APP, body: repeated("a", 4068) }
+    assert refused(over) == .Some(.TooLarge { bytes: 4097, max: 4096 })
+}
+
+test "the payload of a voip push has at most 5120 bytes" {
+    let fits = Notification { topic: "com.example.app.voip", push_type: .Voip,body: repeated("a", 5091) }
+    assert fits.prepare()?.payload.len() == 5120
+    let over = Notification { topic: "com.example.app.voip", push_type: .Voip,body: repeated("a", 5092) }
+    assert refused(over) == .Some(.TooLarge { bytes: 5121, max: 5120 })
+}
+
+priv fn token_taken(text: str) -> bool { (try device_token(text)).is_ok() }
+
+priv fn token_becomes(text: str, want: str) -> bool { (try device_token(text)).ok() is .Some(got) && got == want }
+
+test "device tokens of 64 to 200 hexadecimal digits" {
+    assert token_taken(repeated("a", 64))
+    assert token_taken(repeated("0", 200))
+    assert !token_taken(repeated("a", 62))
+    assert !token_taken(repeated("a", 65))
+    assert !token_taken(repeated("a", 202))
+    assert !token_taken("")
+    assert !token_taken("${repeated("a", 63)}g")
+    assert !token_taken("${repeated("a", 63)}/")
+}
+
+test "a device token is answered in lowercase" {
+    assert token_becomes(repeated("AbCdEf09", 8), repeated("abcdef09", 8))
+}
+
+test "every reason to refuse has a sentence" {
+    let all: Vec<Invalid> = [
+        .Topic,
+        .TopicForType,
+        .NothingToShow,
+        .BackgroundShows,
+        .BackgroundWithoutContentAvailable,
+        .BackgroundPriority,
+        .MutableWithoutAlert,
+        .CustomNotJson { at: 7 },
+        .CustomNotObject,
+        .CustomHasAps,
+        .CollapseIdTooLong { bytes: 65 },
+        .CollapseId,
+        .Id,
+        .IdForMany,
+        .TooLarge { bytes: 4097, max: 4096 },
+        .DeviceToken,
+    ]
+    for why in all {
+        assert why.text().ends_with(".")
+    }
+}
