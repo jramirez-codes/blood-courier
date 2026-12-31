@@ -1,0 +1,131 @@
+// Sends one notification to one Android device:
+//
+//     send_one_android TITLE BODY
+//
+// with the settings in the environment: FCM_ACCOUNT_FILE (the JSON file of a service account, which is a secret) and FCM_DEVICE (the
+// token that the app got from Firebase). The exit code is 0 if FCM accepted it, 1 if not, and 2 for wrong use.
+// It never prints the device token or anything from the file.
+namespace send_one_android
+
+const USAGE: str = "usage: send_one_android TITLE BODY"
+
+priv struct Settings {
+    account_file: str
+    device: str
+}
+
+priv struct WrongUse { what: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, tls.Unaudited, courier_awslc.Sys, courier_awslc.Live } { run() }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, http.HostLookup, tls.Tls, courier.fcm.Rs256 } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try { send(settings()?, args[0], args[1])? } catch {
+        WrongUse { what } => {
+            std.sys.Stdio.eprintln("send_one_android: $what")
+            2
+        }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("send_one_android: can't read the service account file $path: $kind")
+            1
+        }
+        courier_fcm.SetupError.Account { why } => {
+            std.sys.Stdio.eprintln("send_one_android: ${why.text()}")
+            1
+        }
+        courier_fcm.SetupError.Key => {
+            std.sys.Stdio.eprintln("send_one_android: the file's key is not an RSA key of 2048 bits or more: download a new one")
+            1
+        }
+        courier_fcm.SetupError.ProjectId | courier_fcm.SetupError.AccessToken => {
+            std.sys.Stdio.eprintln("send_one_android: the file can't be used: download the service account's key again")
+            1
+        }
+    }
+}
+
+priv fn setting(name: str) -> str needs { std.sys.Env } fails { WrongUse } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { fail WrongUse { what: "$name is not set" } }
+    value
+}
+
+priv fn settings() -> Settings needs { std.sys.Env } fails { WrongUse } {
+    Settings { account_file: setting("FCM_ACCOUNT_FILE")?, device: setting("FCM_DEVICE")? }
+}
+
+priv fn send(s: Settings, title: str, body: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup,
+        tls.Tls, courier.fcm.Rs256 }
+    fails { std.sys.IoError, courier_fcm.SetupError } {
+    let account = std.sys.Fs.read(s.account_file)?
+    let roots = try { tls.TrustStore.system()? } catch {
+        e => {
+            std.sys.Stdio.eprintln("send_one_android: can't read the system's certificate authorities: $e")
+            return 1
+        }
+    }
+    let client = courier_fcm.Client.open(courier_fcm.Config {}, account, move roots)?
+    defer courier_fcm.Client.close(move client)
+    let message = courier.fcm.Message { title: title.clone(), body: body.clone() }
+    try {
+        let delivery = client.send(message, s.device)?
+        std.sys.Stdio.eprintln("send_one_android: ${describe(delivery.outcome)}")
+        if delivery.outcome == .Sent { 0 } else { 1 }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("send_one_android: can't send this message: ${e.text()}")
+            1
+        }
+    }
+}
+
+/// What happened, and what to do about it. It never holds the device token.
+priv fn describe(outcome: courier.fcm.Outcome) -> str {
+    match outcome {
+        .Sent => "sent: FCM accepted it (that doesn't say that the device got it)",
+        .DeviceGone => "not delivered: the app is gone, or its token was replaced or expired. Delete the token",
+        .TryLater { why, after_s } => {
+            let status: u16 = if why is .Answered { status, .. } { status } else { 0 }
+            let wait = if after_s is .Some(s) {
+                "in $s seconds or later"
+            } else if status == 429 {
+                "in 1 minute or later, and wait longer each time"
+            } else if status >= 500 {
+                "in 10 seconds or later, and wait longer each time"
+            } else {
+                "later"
+            }
+            // Google doesn't rule out that a message it answered with a 5xx was delivered.
+            let result = if status >= 500 { "probably not delivered, but that is not certain" } else { "not delivered" }
+            let cause = match why {
+                .Answered { status, code } => "FCM answered $status $code",
+                .NoConnection { detail } => "no connection: $detail",
+                .NotSent => "it was not sent in time",
+            }
+            "$result ($cause). Try again $wait"
+        }
+        .Refused { status, code } => "refused: $status $code. ${advice(code)}",
+        .NotAToken => "not sent: check FCM_DEVICE. ${courier.fcm.Invalid.DeviceToken.text()}",
+        .NotLoggedIn { why } => "not delivered, because the login to Google failed. ${why.text()}",
+        .Unconfirmed { why } => "it may have been delivered ($why): look at the device before you send it again",
+    }
+}
+
+priv fn advice(code: courier.fcm.Code) -> str {
+    match code {
+        .InvalidArgument => "Check the title, the body and FCM_DEVICE: FCM doesn't say which is wrong, so don't delete the token for this",
+        .SenderIdMismatch => "Check that FCM_ACCOUNT_FILE is from the Firebase project of the app",
+        .ThirdPartyAuthError => "FCM_DEVICE is not the token of an Android device",
+        .PermissionDenied => "Check that the service account may send messages, and that the Firebase Cloud Messaging API is on",
+        .NotFound => "Google has no such project: check that FCM_ACCOUNT_FILE is from the project of the app",
+        _ => "Sending it again will not help",
+    }
+}

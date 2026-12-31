@@ -23,6 +23,7 @@ jobs:
       - run: dev/blood lint
       - run: dev/blood test
       - run: dev/blood build send_one.main --release -o build/send_one
+      - run: dev/blood build send_one_android.main --release -o build/send_one_android
       - run: dev/readme
       - run: dev/check-token
       - run: dev/check-rs256

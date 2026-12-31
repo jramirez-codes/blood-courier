@@ -20,6 +20,10 @@ awk -v dir="$work" '
 
 [ -f "$work/1.blood" ] || { echo "dev/readme: README.md has no blood block with a pub fn main" >&2; exit 1; }
 
+# What a program may do, and what the packages that use the network may do.
+caps='[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]'
+lib_caps='[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]'
+
 count=0
 for block in "$work"/*.blood; do
     count=$((count + 1))
@@ -33,8 +37,23 @@ for block in "$work"/*.blood; do
     # The package is named after the first segment of the block's namespace.
     name=$(sed -n 's/^namespace \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$block" | sed -n 1p)
     [ -n "$name" ] || { echo "dev/readme: a program in README.md has no namespace" >&2; exit 1; }
-    sed -e "s/name: \"send_one\"/name: \"$name\"/" -e "s/entry: \"send_one\.main\"/entry: \"$name.main\"/" \
-        examples/send_one/package.blood >"$project/app/package.blood"
+    # One manifest with every dependency that a program in README.md can need, for APNs and for FCM.
+    cat >"$project/app/package.blood" <<EOF
+Package {
+    name: "$name"
+    version: "0.1.0"
+    entry: "$name.main"
+    caps: $caps
+    deps: [
+        Dep { name: "courier" }
+        Dep { name: "courier_apns", caps: $lib_caps }
+        Dep { name: "courier_fcm", caps: $lib_caps }
+        Dep { name: "courier_awslc", allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: $lib_caps }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}
+EOF
     mv "$block" "$project/app/main.blood"
 done
 

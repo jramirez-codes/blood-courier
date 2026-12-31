@@ -1,5 +1,5 @@
 Workspace {
-    members: ["courier", "wire", "apns", "fcm", "awslc", "dev/es256", "dev/rs256", "dev/fake", "dev/fcm_tests", "examples/send_one"]
+    members: ["courier", "wire", "apns", "fcm", "awslc", "dev/es256", "dev/rs256", "dev/fake", "dev/fcm_tests", "examples/send_one", "examples/send_one_android"]
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
