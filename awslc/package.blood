@@ -1,0 +1,40 @@
+Package {
+    name: "courier_awslc"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "courier" }]
+    test_deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+    // AWS-LC, linked statically: the same archives, with the same hashes, as `crypto.awslc` and `tls.awslc` of Blood 0.0.28.
+    // It runs as native code that Blood does not sandbox. Its functions are called directly, so there is no C code here.
+    ffi: Ffi {
+        symbols: [
+            "anomaly_awslc_BIO_free",
+            "anomaly_awslc_BIO_new_mem_buf",
+            "anomaly_awslc_ERR_clear_error",
+            "anomaly_awslc_PEM_read_bio_RSAPrivateKey",
+            "anomaly_awslc_RSA_free",
+            "anomaly_awslc_RSA_sign",
+        ]
+        archives: [
+            Archive {
+                target: "linux-x64"
+                url: "https://anoma.ly/release/awslc/files/eca8d3abe9fdde789e2a13c6585b7289cbd0a63378c9756216a3efc41cf80597/awslc-5.19.0-1-linux-x64.tar.gz"
+                sha256: "eca8d3abe9fdde789e2a13c6585b7289cbd0a63378c9756216a3efc41cf80597"
+            },
+            Archive {
+                target: "linux-arm64"
+                url: "https://anoma.ly/release/awslc/files/8d3902b923943a9a4cf76be7bf098371cb8715a414f749769859d94f01a56699/awslc-5.19.0-1-linux-arm64.tar.gz"
+                sha256: "8d3902b923943a9a4cf76be7bf098371cb8715a414f749769859d94f01a56699"
+            },
+            Archive {
+                target: "macos-arm64"
+                url: "https://anoma.ly/release/awslc/files/b9ff7f1cbf1bcceb60e4c78c48d214957379593a1989ffe4d21de87d210dc942/awslc-5.19.0-1-macos-arm64.tar.gz"
+                sha256: "b9ff7f1cbf1bcceb60e4c78c48d214957379593a1989ffe4d21de87d210dc942"
+            },
+        ]
+        common: Link { libs: ["anomaly_awslc_crypto"] }
+        linux: Link { libs: ["dl"], ld_flags: ["-pthread"] }
+        macos: Link { ld_flags: ["-pthread"] }
+    }
+}
