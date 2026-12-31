@@ -1,0 +1,83 @@
+namespace courier.fcm
+
+/// The largest payload FCM accepts, in bytes.
+pub const MAX_PAYLOAD: u64 = 4096
+/// The longest time to live FCM accepts: 28 days, in seconds.
+pub const MAX_TTL_S: u64 = 2_419_200
+
+/// When FCM delivers a message to a sleeping device.
+@derive(Copy, Eq, Show)
+pub enum Priority {
+    /// At once: FCM may wake the device. For what the user must see now.
+    High
+    /// When the device is awake anyway, to save its battery.
+    Normal
+}
+
+/// One message for an Android app. With a title or a body Android shows a notification. With only `data` the app gets it and shows nothing by itself.
+pub struct Message {
+    pub title: str = ""
+    pub body: str = ""
+    /// The http or https URL of a picture to show in the notification.
+    pub image: str = ""
+    /// Your own data for the app: names and values, both text.
+    pub data: Vec<(str, str)> = []
+    /// `.None` leaves it to FCM: high for a message that shows a notification, normal for one with only data.
+    pub priority: Option<Priority> = .None
+    /// How long FCM keeps the message for a device that is offline, in seconds. 0 is one try without storing. `.None` is 28 days.
+    pub ttl_s: Option<u64> = .None
+    /// While the device is offline, a later message with the same key replaces this one. FCM allows 4 different keys for a device at a time.
+    pub collapse_key: str = ""
+    /// The notification channel, which the app must have created. Empty: the one from the app's manifest.
+    pub channel_id: str = ""
+    /// `default`, or the name of a sound file in the app's `res/raw`.
+    pub sound: str = ""
+    /// The intent filter of the activity that opens when the user taps the notification. Empty: the app's main activity.
+    pub click_action: str = ""
+    /// Groups messages in Firebase's reports: 1 to 50 of A-Z, a-z, 0-9, `-`, `_`, `.`, `~` and `%`.
+    pub analytics_label: str = ""
+}
+
+/// Why a message can't be sent as it is. It never holds the device token or your data.
+@derive(Copy, Eq, Show)
+pub enum Invalid {
+    /// No title, body or data.
+    Empty
+    /// An image, channel, sound or click action without a title or body to show it with.
+    NothingToShow
+    /// The image is not an http or https URL.
+    Image
+    /// The name at place `at` in `data` is empty.
+    DataNameEmpty { at: u64 }
+    /// The name at place `at` in `data` belongs to Google: `from`, `message_type`, `gcm`, and names that start with `google` or `gcm.notification.`.
+    DataNameReserved { at: u64 }
+    /// The name at place `at` in `data` was there before.
+    DataNameTwice { at: u64 }
+    /// The time to live is longer than 28 days.
+    TtlTooLong { seconds: u64 }
+    /// The analytics label is too long or has other characters than FCM allows.
+    AnalyticsLabel
+    /// The texts and the data together are larger than FCM accepts.
+    TooLarge { bytes: u64, max: u64 }
+    /// The text can't be a device token of FCM.
+    DeviceToken
+}
+
+/// What to do about it, for a person.
+pub fn Invalid.text(why: Invalid) -> str { "stub" }
+
+/// A checked message, ready for any number of devices.
+pub struct Prepared {
+    /// The members of `message` in JSON, all but the token.
+    pub fields: Vec<u8>
+}
+
+/// Checks the message and builds what is the same for every device.
+pub fn Message.prepare(m: Message) -> Prepared fails { Invalid } { fail Invalid.Empty }
+
+/// The JSON body of the request for one device. `token` comes from `device_token`.
+pub fn Prepared.body_for(p: Prepared, token: str) -> Vec<u8> { [] }
+
+/// The token, if it can be one. Google doesn't say what a token looks like, so this only refuses what can't be one: fewer than 32 or more than
+/// 4096 bytes, or something else than visible ASCII characters without `"` and `\`.
+pub fn device_token(text: str) -> str fails { Invalid } { fail Invalid.DeviceToken }

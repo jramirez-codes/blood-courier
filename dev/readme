@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compiles every program in README.md (a blood block with a `pub fn main`), each as a package of its own beside copies of
-# `courier` and `apns`. bash 3.2 and BSD tools.
+# the packages of the library. bash 3.2 and BSD tools.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=build/readme
@@ -25,9 +25,9 @@ for block in "$work"/*.blood; do
     count=$((count + 1))
     project=${block%.blood}
     mkdir -p "$project/app"
-    cp -R courier apns "$project"
+    cp -R courier wire apns fcm awslc "$project"
     cp package.lock "$project"
-    sed 's/^\( *members:\).*/\1 ["courier", "apns", "app"]/' workspace.blood >"$project/workspace.blood"
+    sed 's/^\( *members:\).*/\1 ["courier", "wire", "apns", "fcm", "awslc", "app"]/' workspace.blood >"$project/workspace.blood"
     # The package is named after the first segment of the block's namespace.
     name=$(sed -n 's/^namespace \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$block" | sed -n 1p)
     [ -n "$name" ] || { echo "dev/readme: a program in README.md has no namespace" >&2; exit 1; }

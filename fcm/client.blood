@@ -1,0 +1,65 @@
+namespace courier_fcm
+
+/// Where the messages go.
+@derive(Copy, Eq, Show)
+pub enum Endpoint {
+    Google
+    /// Fake servers on 127.0.0.1, for tests: with TLS, or without. `port` is FCM's, `login_port` the one of the login.
+    Loopback { port: u16, login_port: u16, secure: bool }
+}
+
+pub struct Config {
+    pub endpoint: Endpoint = .Google
+    /// How long to wait for a connection. It does not cover the lookup of the server's name, which Blood 0.0.28 can't interrupt: with
+    /// a DNS server that doesn't answer, connecting takes as long as the system's resolver tries.
+    pub connect_timeout_ms: u64 = 10_000
+    /// How long to wait for the answer to one message, or to the login.
+    pub answer_timeout_ms: u64 = 30_000
+    /// How long one call of `send` or `send_many` may take, with the login. A lookup of a server's name can make it longer: see
+    /// `connect_timeout_ms`.
+    pub total_timeout_ms: u64 = 300_000
+    /// A connection that was not used for this long is replaced before the next message.
+    pub max_idle_ms: u64 = 300_000
+}
+
+/// Sends messages for one Firebase project. It is `linear`: close it with `Client.close`, which wipes the key.
+pub linear struct Client {
+    priv config: Config
+    priv roots: tls.TrustStore
+    priv signer: Option<Signer>
+}
+
+/// Reads the JSON file of a service account. It does not connect or log in yet.
+pub fn Client.open(move config: Config, account: [u8], move roots: tls.TrustStore) -> Client fails { SetupError } { fail SetupError.Key }
+
+/// Uses an access token that you got yourself, for example from the metadata server of Google Cloud. It needs the scope `courier.fcm.SCOPE`. The client
+/// never logs in, and never renews it: give it a new one with `set_token`. Provide `courier.fcm.Rs256.None` if you have no signer.
+pub fn Client.with_token(move config: Config, project_id: str, access_token: str, move roots: tls.TrustStore) -> Client fails { SetupError } {
+    fail SetupError.AccessToken
+}
+
+/// Replaces the access token, for the next call of `send` or `send_many`.
+pub fn Client.set_token(mut c: Client, access_token: str) fails { SetupError } { fail SetupError.AccessToken }
+
+/// Sends one message to one device.
+pub fn Client.send(mut c: Client, m: courier.fcm.Message, device: str) -> courier.fcm.Delivery
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, courier.fcm.Rs256 }
+    fails { courier.fcm.Invalid } {
+    let all = c.send_many(m, [device.clone()])?
+    all.pop() ?? courier.fcm.Delivery { name: "", outcome: .TryLater { why: .NotSent, after_s: .None } }
+}
+
+/// Sends one message to many devices, each with a request of its own over one connection. The answers are in the order of `devices`.
+pub fn Client.send_many(mut c: Client, m: courier.fcm.Message, devices: Vec<str>) -> Vec<courier.fcm.Delivery>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, courier.fcm.Rs256 }
+    fails { courier.fcm.Invalid } {
+    []
+}
+
+pub fn Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let Client { signer, .. } = move c
+    match move signer {
+        .Some(s) => Signer.close(move s),
+        .None => (),
+    }
+}

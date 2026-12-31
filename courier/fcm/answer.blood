@@ -1,0 +1,87 @@
+namespace courier.fcm
+
+/// Google's code for an error: FCM's own if the answer has one, else the general one of Google's services.
+@derive(Eq, Show)
+pub enum Code {
+    /// Something in the message or the device token is wrong. It doesn't say which, so it doesn't prove that the token is dead.
+    InvalidArgument
+    Unregistered
+    /// The token belongs to another Firebase project.
+    SenderIdMismatch
+    QuotaExceeded
+    Unavailable
+    Internal
+    /// The project's key for Apple or for web push is wrong: the token isn't one of an Android device.
+    ThirdPartyAuthError
+    ThirdPartyPermissionDenied
+    UnspecifiedError
+    /// The access token is missing, wrong or expired.
+    Unauthenticated
+    /// The service account may not send for this project, or the API is switched off.
+    PermissionDenied
+    /// There is no such project.
+    NotFound
+    /// A code this version doesn't know: at most 64 characters, ASCII letters, digits and `_` only.
+    Other { name: str }
+    /// The answer gave no code that can be read.
+    Unreadable
+}
+
+/// Why it can be worth to try again later.
+@derive(Eq, Show)
+pub enum Later {
+    /// FCM answered with 429 or 5xx. After a 5xx, an error in Google's server, delivery is not expected, but Google doesn't rule it out: sending
+    /// again could show the notification twice.
+    Answered { status: u16, code: Code }
+    /// There was no connection, so it was not sent. `detail` says what failed.
+    NoConnection { detail: str }
+    /// The time was up, or the connection kept closing, before it was sent.
+    NotSent
+}
+
+/// Why it is not certain whether FCM took a message.
+@derive(Copy, Eq, Show)
+pub enum Doubt {
+    /// The connection was lost before FCM answered.
+    ConnectionLost
+    /// FCM did not answer in time.
+    Timeout
+    /// Google's server gave up on this request without an answer.
+    Reset
+    /// The answer can't be understood.
+    BrokenAnswer
+}
+
+/// What became of a message for one device.
+@derive(Eq, Show)
+pub enum Outcome {
+    /// FCM accepted it. That doesn't say that the device got it.
+    Sent
+    /// The app is gone from the device, or the token was replaced or expired: delete the token.
+    DeviceGone
+    /// Trying again later can work: after `after_s` seconds, if Google said so. It was not delivered, except that this is not certain after a 5xx:
+    /// see `Later.Answered`.
+    TryLater { why: Later, after_s: Option<u64> }
+    /// FCM refused it, and will refuse it again.
+    Refused { status: u16, code: Code }
+    /// It was never sent: this text can't be a device token.
+    NotAToken
+    /// It was not delivered, because the login to Google failed. This says nothing about the device token.
+    NotLoggedIn { why: LoginError }
+    /// It was sent, and there was no answer to understand: it may have been delivered. Sending it again can show it twice.
+    Unconfirmed { why: Doubt }
+}
+
+/// The outcome for one device.
+@derive(Eq, Show)
+pub struct Delivery {
+    /// Google's name for the message: `projects/PROJECT/messages/ID`. Empty if it wasn't sent.
+    pub name: str
+    pub outcome: Outcome
+}
+
+/// `UNREGISTERED` and the like. An unknown name becomes `.Other`.
+pub fn Code.from_name(name: str) -> Code { .Unreadable }
+
+/// Reads FCM's answer to one message. `after_s` is from the header Retry-After.
+pub fn read_answer(status: u16, body: [u8], after_s: Option<u64>) -> Delivery { Delivery { name: "", outcome: .Unconfirmed(.BrokenAnswer) } }

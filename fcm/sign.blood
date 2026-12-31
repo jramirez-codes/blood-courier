@@ -1,0 +1,35 @@
+namespace courier_fcm
+
+/// Why a client can't be opened.
+@derive(Copy, Eq, Show)
+pub enum SetupError {
+    /// The JSON file is not a service account that can be used.
+    Account { why: courier.fcm.BadAccount }
+    /// The private key in the file is not an RSA key of 2048 bits or more, in PEM and without a password.
+    Key
+    /// This can't be the id of a Firebase project.
+    ProjectId
+    /// This can't be an access token.
+    AccessToken
+}
+
+/// The key of a service account. It is `linear`: wipe it with `Signer.close`.
+pub linear struct Signer {
+    priv key: std.crypto.Secret<Vec<u8>>
+    priv client_email: str
+    priv key_id: str
+    /// The public part of the key: modulus and exponent.
+    priv n: Vec<u8>
+    priv e: Vec<u8>
+}
+
+/// Takes the key from the service account and checks that it is an RSA key.
+pub fn Signer.open(move account: courier.fcm.ServiceAccount) -> Signer fails { SetupError } { fail SetupError.Key }
+
+/// The body of a login request at `issued_at`, in seconds since 1970. It is secret. The signature is checked before it is used.
+pub fn Signer.login(s: Signer, issued_at: u64) -> str needs { courier.fcm.Rs256 } fails { courier.fcm.LoginError } { fail courier.fcm.LoginError.CantSign }
+
+pub fn Signer.close(move s: Signer) {
+    let Signer { key, .. } = move s
+    std.crypto.Secret.wipe(move key)
+}

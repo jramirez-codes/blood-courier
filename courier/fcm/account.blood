@@ -1,0 +1,105 @@
+namespace courier.fcm
+
+/// Where to log in. The library sends the login nowhere else, whatever the file of the service account says.
+pub const TOKEN_HOST: str = "oauth2.googleapis.com"
+pub const TOKEN_PATH: str = "/token"
+pub const TOKEN_URI: str = "https://oauth2.googleapis.com/token"
+/// What the access token may do: send messages, and nothing else.
+pub const SCOPE: str = "https://www.googleapis.com/auth/firebase.messaging"
+/// How long a login text is valid, in seconds. Google allows no more.
+pub const LOGIN_LIFE_S: u64 = 3600
+
+/// Why the file is not a service account that can be used. It never holds what the file says.
+@derive(Copy, Eq, Show)
+pub enum BadAccount {
+    /// Larger than 64 KiB.
+    TooLarge
+    /// Not a JSON object.
+    NotJson
+    /// `type` is not `service_account`.
+    Type
+    /// `project_id` is missing, or can't be the id of a project.
+    ProjectId
+    /// `client_email` is missing, or can't be the address of a service account.
+    ClientEmail
+    /// `private_key_id` can't be the id of a key. It may be missing.
+    KeyId
+    /// `private_key` is missing, or is not a private key in PEM.
+    PrivateKey
+    /// `token_uri` is not Google's: `https://oauth2.googleapis.com/token`. It may be missing.
+    TokenUri
+    /// `universe_domain` is not `googleapis.com`. It may be missing.
+    Universe
+}
+
+/// What to do about it, for a person.
+pub fn BadAccount.text(why: BadAccount) -> str { "stub" }
+
+/// A service account, from the JSON file that the Firebase console makes. `Show` doesn't print the key.
+@derive(Show)
+pub struct ServiceAccount {
+    pub project_id: str
+    pub client_email: str
+    /// Empty if the file has none.
+    pub key_id: str
+    priv key: std.Redacted<Vec<u8>>
+}
+
+/// Reads the file. It does not check that the key is a usable RSA key.
+pub fn ServiceAccount.from_json(json: [u8]) -> ServiceAccount fails { BadAccount } { fail BadAccount.NotJson }
+
+/// The private key in PEM. Don't log it, and wipe it after use.
+pub fn ServiceAccount.into_key(move a: ServiceAccount) -> Vec<u8> {
+    let ServiceAccount { key, .. } = move a
+    std.Redacted.into_inner(move key)
+}
+
+/// True if the text can be the id of a project: 1 to 100 of a-z, 0-9, `-`, `.` and `:`, with a letter first.
+pub fn is_project_id(text: str) -> bool { false }
+
+/// The text to sign for a login at `issued_at`, in seconds since 1970.
+pub fn login_input(client_email: str, key_id: str, issued_at: u64) -> str { "stub" }
+
+/// The body of the request for an access token, with the signed login. It is secret until it expires.
+pub fn login_body(input: str, signature: [u8]) -> str { "stub" }
+
+/// Why there is no access token.
+@derive(Eq, Show)
+pub enum LoginError {
+    /// Google refused the login. `error` is its code, such as `invalid_grant`: the key was deleted, or the clock of this computer is wrong. At most 64
+    /// characters, ASCII letters, digits and `_` only. Empty if the answer had none that can be read.
+    Refused { status: u16, error: str }
+    /// Google answered with 429 or 5xx: try again later, after `after_s` seconds if it said so.
+    TryLater { status: u16, after_s: Option<u64> }
+    /// There was no connection to Google. `detail` says what failed.
+    NoConnection { detail: str }
+    /// Google did not answer the login.
+    NoAnswer { why: Doubt }
+    /// The answer has no access token that can be used.
+    BrokenAnswer
+    /// The time was up before the login was sent.
+    NotInTime
+    /// The signature could not be made.
+    CantSign
+    /// The signature that was made is wrong, so it was not used.
+    WrongSignature
+    /// FCM does not accept the access token: a new one, or the one that you gave.
+    TokenRefused
+}
+
+/// What to do about it, for a person.
+pub fn LoginError.text(why: LoginError) -> str { "stub" }
+
+/// Lets the client in to FCM. `Show` doesn't print it.
+@derive(Show)
+pub struct AccessToken {
+    pub token: std.Redacted<str>
+    /// How long it is valid, in seconds: at least 1, at most 3600.
+    pub life_s: u64
+}
+
+/// True if the text can be an access token: 1 to 4096 visible ASCII characters.
+pub fn is_access_token(text: str) -> bool { false }
+
+/// Reads Google's answer to a login. `after_s` is from the header Retry-After.
+pub fn read_login(status: u16, body: [u8], after_s: Option<u64>) -> AccessToken fails { LoginError } { fail LoginError.BrokenAnswer }

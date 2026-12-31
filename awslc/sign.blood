@@ -5,10 +5,10 @@ priv const SHA256: i32 = 672
 // Room for the signature of an RSA key of 16384 bits, the largest that AWS-LC takes.
 priv const MAX_SIGNATURE: u64 = 2048
 
-@repr(transparent)
+@repr(transparent) @derive(Copy)
 pub struct Bio { priv raw: u64 }
 
-@repr(transparent)
+@repr(transparent) @derive(Copy)
 pub struct Rsa { priv raw: u64 }
 
 /// AWS-LC's own functions, as its headers declare them. Only `Live` can call them.
