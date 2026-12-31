@@ -81,7 +81,109 @@ pub struct Delivery {
 }
 
 /// `UNREGISTERED` and the like. An unknown name becomes `.Other`.
-pub fn Code.from_name(name: str) -> Code { .Unreadable }
+pub fn Code.from_name(name: str) -> Code {
+    match name {
+        "INVALID_ARGUMENT" => .InvalidArgument,
+        "UNREGISTERED" => .Unregistered,
+        "SENDER_ID_MISMATCH" => .SenderIdMismatch,
+        "QUOTA_EXCEEDED" | "RESOURCE_EXHAUSTED" => .QuotaExceeded,
+        "UNAVAILABLE" => .Unavailable,
+        "INTERNAL" => .Internal,
+        "THIRD_PARTY_AUTH_ERROR" => .ThirdPartyAuthError,
+        "THIRD_PARTY_PERMISSION_DENIED" => .ThirdPartyPermissionDenied,
+        "UNSPECIFIED_ERROR" => .UnspecifiedError,
+        "UNAUTHENTICATED" => .Unauthenticated,
+        "PERMISSION_DENIED" => .PermissionDenied,
+        "NOT_FOUND" => .NotFound,
+        _ => answer_unknown_code(name),
+    }
+}
 
 /// Reads FCM's answer to one message. `after_s` is from the header Retry-After.
-pub fn read_answer(status: u16, body: [u8], after_s: Option<u64>) -> Delivery { Delivery { name: "", outcome: .Unconfirmed(.BrokenAnswer) } }
+pub fn read_answer(status: u16, body: [u8], after_s: Option<u64>) -> Delivery {
+    if status == 200 {
+        let read = try { answer_name(body)? } catch { std.json.Bad { .. } => .None }
+        if read is .Some(name) && answer_is_name(name) { return Delivery { name: name.clone(), outcome: .Sent } }
+        return answer_unnamed(.Unconfirmed(.BrokenAnswer))
+    }
+    if status < 300 || status > 599 { return answer_unnamed(.Unconfirmed(.BrokenAnswer)) }
+    let code = try { answer_code(body)? } catch { std.json.Bad { .. } => .Unreadable }
+    if status == 404 && code is .Unregistered { return answer_unnamed(.DeviceGone) }
+    if status == 429 || status >= 500 { return answer_unnamed(.TryLater { why: .Answered { status, code }, after_s }) }
+    answer_unnamed(.Refused { status, code })
+}
+
+priv const ANSWER_MAX_BODY: u64 = 16384
+priv const ANSWER_MAX_DETAILS: u64 = 32
+priv const ANSWER_MAX_NAME: u64 = 512
+priv const ANSWER_MAX_CODE_NAME: u64 = 64
+priv const ANSWER_FCM_ERROR: str = "type.googleapis.com/google.firebase.fcm.v1.FcmError"
+
+priv fn answer_unnamed(move outcome: Outcome) -> Delivery { Delivery { name: "", outcome } }
+
+// Whether the body is one JSON object, not too long, with nothing after it.
+priv fn answer_is_object(body: [u8]) -> bool fails { std.json.Bad } {
+    if body.len() > ANSWER_MAX_BODY { return false }
+    let value = std.json.Cursor.new(body)
+    value.skip_value()?
+    loop (i: u64 = value.offset()) {
+        if i >= body.len() { break }
+        if !(body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') { return false }
+        continue(i + 1)
+    }
+    std.json.Cursor.new(body).kind()? is .Object
+}
+
+// A field of the wrong type counts as missing.
+priv fn answer_text(object: std.json.Cursor, key: str) -> Option<str> {
+    try { object.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn answer_name(body: [u8]) -> Option<str> fails { std.json.Bad } {
+    if !answer_is_object(body)? { return .None }
+    answer_text(std.json.Cursor.new(body), "name")
+}
+
+priv fn answer_is_name(name: str) -> bool {
+    if name.len() > ANSWER_MAX_NAME || !name.starts_with("projects/") || !name.contains("/messages/") { return false }
+    for i in 0..name.len() {
+        if name.byte(i) < 0x21 || name.byte(i) > 0x7e { return false }
+    }
+    true
+}
+
+priv fn answer_code(body: [u8]) -> Code fails { std.json.Bad } {
+    if !answer_is_object(body)? { return .Unreadable }
+    let .Some(error) = std.json.Cursor.new(body).opt_field("error")? else { return .Unreadable }
+    let specific = try { answer_fcm_code(error)? } catch { std.json.Bad { .. } => .None }
+    if specific is .Some(name) { return Code.from_name(name) }
+    match answer_text(error, "status") {
+        .Some(name) => Code.from_name(name),
+        .None => .Unreadable,
+    }
+}
+
+// The `errorCode` of the first FcmError in `error.details`.
+priv fn answer_fcm_code(error: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let .Some(details) = error.opt_field("details")? else { return .None }
+    if !(details.kind()? is .Array) { return .None }
+    for _ in 0..ANSWER_MAX_DETAILS {
+        let .Some(entry) = details.next_elem()? else { break }
+        if !(entry.kind()? is .Object) { continue }
+        if !(answer_text(entry, "@type") is .Some(kind) && kind == ANSWER_FCM_ERROR) { continue }
+        if answer_text(entry, "errorCode") is .Some(code) { return .Some(code) }
+    }
+    .None
+}
+
+priv fn answer_unknown_code(name: str) -> Code {
+    let kept = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        if kept.len() == ANSWER_MAX_CODE_NAME { break }
+        let b = name.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '_' { kept.push_byte(b) }
+    }
+    if kept.is_empty() { return .Unreadable }
+    // ASCII is always UTF-8.
+    try { .Other(kept.to_str()?) } catch { std.Malformed { .. } => .Unreadable }
+}
