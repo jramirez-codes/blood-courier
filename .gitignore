@@ -1,0 +1,7 @@
+/build/
+.blood/
+.symdex/
+.nex/
+*.p8
+*.pem
+*service-account*.json

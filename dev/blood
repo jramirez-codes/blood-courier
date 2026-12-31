@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Runs the pinned Blood compiler on this repository in Docker: dev/blood test
+# dev/blood --sh 'command' runs a shell command in the same container.
+# BLOOD_COURIER_NATIVE=1 runs the `blood` on PATH instead, without Docker: for CI on macOS.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+if [ -n "${BLOOD_COURIER_NATIVE:-}" ]; then
+    cd "$root"
+    export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+    if [ "${1:-}" = --sh ]; then exec bash -c "$2"; fi
+    exec blood "$@"
+fi
+image=blood-courier-dev:$(sha256sum "$root/dev/Dockerfile" | cut -c1-12)
+docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$root/dev" >&2
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/blood-courier-dev/$(printf %s "$root" | sha256sum | cut -c1-12)
+mkdir -p "$cache"
+run=(docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/cache -v "$cache:/cache" -v "$root:$root" -w "$root" "$image")
+if [ "${1:-}" = --sh ]; then exec "${run[@]}" bash -c "$2"; fi
+exec "${run[@]}" blood "$@"

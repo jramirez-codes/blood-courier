@@ -1,0 +1,4 @@
+Workspace {
+    members: ["courier"]
+    toolchain: "0.0.28"
+}

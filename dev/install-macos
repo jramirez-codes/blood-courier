@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Installs the pinned Blood compiler on a macOS runner of GitHub Actions, and tells dev/blood to use it.
+# It refuses to run anywhere else: Blood isn't installed on developers' machines.
+set -euo pipefail
+version=0.0.28
+sha256=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "$(uname -sm)" != "Darwin arm64" ]; then
+    echo "dev/install-macos runs only in GitHub Actions on macOS arm64" >&2
+    exit 2
+fi
+archive=$RUNNER_TEMP/blood.tar.gz
+curl -fsSL --retry 3 -o "$archive" \
+    "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-macos-arm64.tar.gz"
+echo "$sha256  $archive" | shasum -a 256 -c -
+mkdir "$RUNNER_TEMP/blood"
+tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+echo BLOOD_COURIER_NATIVE=1 >> "$GITHUB_ENV"
+"$RUNNER_TEMP/blood/blood" --version
