@@ -164,6 +164,9 @@ After 3 tries that the server did not process, the outcome is `.TryLater`. The `
   | `total_timeout_ms` | 300 000 | for one call of `send` or `send_many` |
   | `max_idle_ms` | 300 000 | an unused connection is then replaced before the next notification |
 
+- **The timeouts don't cover the DNS lookup.** With a DNS server that doesn't answer, `send` and `send_many` can take longer than
+  `connect_timeout_ms` and `total_timeout_ms`, each time they connect: as long as the system's resolver tries. Blood 0.0.28 has no
+  way to interrupt it. You can provide an `http.HostLookup` of your own in place of `http.DnsLookup`.
 - `port` is 443. Use 2197 if a firewall blocks that.
 - The provider token that logs in to Apple is renewed after 40 minutes.
 - A `Client` is for one task at a time: it is `linear`, and sending needs it `mut`. For several tasks, give each its own, or put one
@@ -191,6 +194,7 @@ A device token that is not 64 to 200 hexadecimal digits, an even number of them,
   widgets or controls.
 - No critical sounds, localised alerts, interruption level or relevance score.
 - No login with a certificate, and no broadcast channels.
+- No deadline for the DNS lookup: see [How it behaves](#how-it-behaves).
 - No FCM yet.
 - Windows is not tested.
 

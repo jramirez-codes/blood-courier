@@ -36,6 +36,8 @@ Not for web browsers: `tedin7/blood-webpush` does that.
 - `http.parse_retry_after_ns` reads both forms of Retry-After: seconds and a date.
 
 ## Read from the documentation of Blood 0.0.28, not tried
+- `H2Socket.connect` looks up the name before it uses its deadline. `http.DnsLookup` is a blocking `getaddrinfo`, and tasks can't
+  outlive their scope, so the lookup can't be bounded.
 - FCM wants an RS256 token to log in (RSASSA-PKCS1-v1_5 with SHA-256). `tls` signs RSA-PSS only. `tls.rsa_modpow` is variable-time in
   its base and meant for public keys only: don't use it with a private key. `tls.rsa_pkcs1_verify` exists.
 When you have measured or tried something here, replace it with what you found.

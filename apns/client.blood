@@ -19,10 +19,13 @@ pub struct Config {
     pub team_id: str
     /// 443, or 2197 if a firewall blocks that. `.Loopback` has its own.
     pub port: u16 = 443
+    /// How long to wait for a connection. It does not cover the lookup of the server's name, which Blood 0.0.28 can't interrupt: with
+    /// a DNS server that doesn't answer, connecting takes as long as the system's resolver tries.
     pub connect_timeout_ms: u64 = 10_000
     /// How long to wait for the answer to one notification.
     pub answer_timeout_ms: u64 = 30_000
-    /// How long one call of `send` or `send_many` may take.
+    /// How long one call of `send` or `send_many` may take. A lookup of the server's name can make it longer: see
+    /// `connect_timeout_ms`.
     pub total_timeout_ms: u64 = 300_000
     /// A connection that was not used for this long is replaced before the next notification.
     pub max_idle_ms: u64 = 300_000
