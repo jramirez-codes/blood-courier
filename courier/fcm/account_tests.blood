@@ -226,7 +226,7 @@ priv fn login_answer(token: str, kind: str, expires: str) -> str {
 
 /// The life of the token in an answer with status 200, or 0 if the answer is broken or the token is another one.
 priv fn login_life(body: str) -> u64 {
-    let answer = read_login(200, std.bytes.of_str(body), .None) catch { _ => return 0 }
+    let .Some(answer) = (try read_login(200, std.bytes.of_str(body), .None)).ok() else { return 0 }
     if std.Redacted.eq_str(answer.token, "ya29.secret") { answer.life_s } else { 0 }
 }
 
