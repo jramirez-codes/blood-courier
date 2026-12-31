@@ -27,6 +27,8 @@ priv struct Setup {
     refuses: Refuses = .Nothing
     /// Instead of a token, the login answers this.
     login: Option<courier_fake.Act> = .None
+    /// So many logins get a token before `login` is the answer.
+    good_logins: u64 = 0
     login_close_after: Vec<u64> = []
     expires_in: u64 = 3599
     /// Nobody listens where the login should be.
@@ -80,11 +82,11 @@ priv fn token_answer(token: str, expires_in: u64) -> str {
     "{\"access_token\":\"$token\",\"expires_in\":$expires_in,\"token_type\":\"Bearer\"}"
 }
 
-priv struct Logins { answer: Option<courier_fake.Act>, expires_in: u64 }
+priv struct Logins { answer: Option<courier_fake.Act>, good: u64, expires_in: u64 }
 
 impl courier_fake.Script for Logins {
     fn act(mut s: Self, seen: Vec<courier_fake.Seen>, at: u64) -> courier_fake.Act {
-        if s.answer is .Some(act) { return act.clone() }
+        if at >= s.good && s.answer is .Some(act) { return act.clone() }
         answer(200, token_answer("test-token-${at + 1}", s.expires_in))
     }
 }
@@ -120,9 +122,9 @@ priv fn serve_messages(listener: std.os.Fd, plan: courier_fake.Plan, move rules:
     courier_fake.serve(listener, plan, Messages { rules, refuses }, stop)
 }
 
-priv fn serve_logins(listener: std.os.Fd, plan: courier_fake.Plan, move answer: Option<courier_fake.Act>, expires_in: u64,
-    stop: std.sync.Atomic<u64>) -> courier_fake.Saw needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    courier_fake.serve(listener, plan, Logins { answer, expires_in }, stop)
+priv fn serve_logins(listener: std.os.Fd, plan: courier_fake.Plan, move answer: Option<courier_fake.Act>, good: u64,
+    expires_in: u64, stop: std.sync.Atomic<u64>) -> courier_fake.Saw needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    courier_fake.serve(listener, plan, Logins { answer, good, expires_in }, stop)
 }
 
 priv fn test_client(setup: Setup, port: u16, login_port: u16, timing: Timing, move roots: tls.TrustStore) -> courier_fcm.Client
@@ -181,7 +183,7 @@ priv fn talk_with(setup: Setup, timing: Timing, rounds: Vec<Round>, move roots: 
     let login_plan = courier_fake.Plan { close_after: setup.login_close_after.clone(), secure: setup.secure }
     scope {
         let fcm_server = fork { serve_messages(fcm_listener, fcm_plan, setup.rules.clone(), setup.refuses, stop) }
-        let login_server = fork { serve_logins(login_listener, login_plan, setup.login.clone(), setup.expires_in, stop) }
+        let login_server = fork { serve_logins(login_listener, login_plan, setup.login.clone(), setup.good_logins, setup.expires_in, stop) }
         let sent: Option<Vec<Vec<courier.fcm.Delivery>>> = try { send_rounds(setup, port, login_port, timing, rounds, move roots)? }
         stop.store(1, .SeqCst)
         let fcm = std.tasks.Task.join_ok(move fcm_server)

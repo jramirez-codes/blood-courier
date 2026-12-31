@@ -21,6 +21,8 @@ priv struct Batch {
     access: Token = Token { value: "", made: .None, life_s: 0 }
     /// The client can get another token when this one is due.
     renewable: bool = false
+    /// The renewal failed: use this one until it is over.
+    to_the_end: bool = false
     /// A 401 in this call can still be answered with a new login.
     may_relogin: bool = false
     /// FCM refused this access token.
@@ -56,7 +58,8 @@ priv fn new_batch(url: http.Url, path: str, move prepared: courier.fcm.Prepared,
 
 impl courier_wire.Job for Batch {
     fn request(mut b: Batch, slot: u64, now: courier_wire.Now) -> Option<courier_wire.Request> {
-        if b.refused || (b.renewable && token_is_due(b.access, now)) {
+        let old = if b.to_the_end { token_is_over(b.access, now) } else { token_is_due(b.access, now) }
+        if b.refused || (b.renewable && old) {
             b.again.push(slot)
             return .None
         }

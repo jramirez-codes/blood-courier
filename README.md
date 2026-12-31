@@ -330,7 +330,8 @@ nothing else is ever sent twice to it.
   Each client makes its own, and Apple limits how often a new one may be made for a key.
 - **FCM:** it logs in at `https://oauth2.googleapis.com/token`, for the scope `firebase.messaging` only, and sends to
   `https://fcm.googleapis.com`. Those addresses are fixed: a service-account file with another `token_uri` is refused. The access
-  token is kept, and renewed 5 minutes before it ends (Google gives an hour).
+  token is kept, and renewed 5 minutes before it ends (Google gives an hour). If that login fails, the old token is used until it
+  ends.
 
 ## What it checks before sending
 

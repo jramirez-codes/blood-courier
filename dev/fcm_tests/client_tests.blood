@@ -180,6 +180,36 @@ test "a short-lived access token is renewed half way" {
     }
 }
 
+/// A first call logs in. The login of the second one, `shift_s` later and to 20 devices, fails with `act`.
+priv fn renewal_fails(act: courier_fake.Act, shift_s: u64) -> Report
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks, courier.fcm.Rs256 }
+    fails { std.sys.IoError } {
+    let rounds: Vec<Round> = [Round { devices: devices(1) }, Round { devices: devices(20), shift_s }]
+    talk_with(Setup { max_streams: 3, login: .Some(act.clone()), good_logins: 1 }, Timing {}, rounds, tls.TrustStore.new())?
+}
+
+test "when the renewal fails, the access token is used until it ends" {
+    provide { courier_fake.Local, tls.Unaudited, courier_awslc.Sys, courier_awslc.Live } {
+        let r = renewal_fails(answer(503, ""), 3301)?
+        assert all_are(r, 1, 20, .Sent)
+        assert r.login.seen.len() == 2 && bearers(r.fcm) == 1 && r.fcm.seen.len() == 21
+        let ended = renewal_fails(answer(503, ""), 3601)?
+        assert all_are(ended, 1, 20, not_logged_in(.TryLater { status: 503, after_s: .None }))
+        assert ended.fcm.seen.len() == 1
+    }
+}
+
+test "a renewal that gets no answer leaves time to send with the old access token" {
+    provide { courier_fake.Local, tls.Unaudited, courier_awslc.Sys, courier_awslc.Live } {
+        let rounds: Vec<Round> = [Round { devices: devices(1) }, Round { devices: devices(5), shift_s: 3301 }]
+        let setup = Setup { login: .Some(.Silent), good_logins: 1 }
+        // The login may wait for its answer longer than the whole call may take.
+        let r = talk_with(setup, Timing { answer_ms: 5000, total_ms: 1500 }, rounds, tls.TrustStore.new())?
+        assert all_are(r, 1, 5, .Sent)
+        assert bearers(r.fcm) == 1
+    }
+}
+
 /// The login fails this way: every device says so, and FCM saw nothing.
 priv fn login_fails(setup: Setup, want: courier.fcm.LoginError) -> bool
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls, std.tasks.Tasks, courier.fcm.Rs256 }

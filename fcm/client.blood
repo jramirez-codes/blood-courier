@@ -123,6 +123,7 @@ pub fn Client.send_many(mut c: Client, m: courier.fcm.Message, devices: Vec<str>
     let relogged = false
     while !queue.is_empty() && std.sys.Clock.now() < end {
         let now = courier_wire.clock()
+        batch.to_the_end = false
         if c.access is .Some(t) && t.made is .None { c.access = .Some(Token { made: .Some(now), ..t.clone() }) }
         if c.signer is .Some(signer) {
             let wanted = match c.access {
@@ -130,9 +131,12 @@ pub fn Client.send_many(mut c: Client, m: courier.fcm.Message, devices: Vec<str>
                 .None => true,
             }
             if wanted {
-                match try log_in(signer, c.login_url, c.policy, c.times, c.roots, end) {
+                // A token that is due still works for a while: then the login may not take all the time that is left.
+                let usable = if c.access is .Some(t) { !token_is_over(t, now) } else { false }
+                let until = if usable { now.ns + (end - std.num.min(now.ns, end)) / 2 } else { end }
+                match try log_in(signer, c.login_url, c.policy, c.times, c.roots, until) {
                     .Ok(t) => { c.access = .Some(t.clone()) },
-                    .Err(why) => {
+                    .Err(why) => if usable { batch.to_the_end = true } else {
                         for slot in queue { batch.out[slot] = not_logged_in(why) }
                         break
                     },

@@ -14,11 +14,19 @@ priv struct Token {
 
 /// Renew 5 minutes early, or half way through a short life. Never at once: a new token must get its turn.
 priv fn token_is_due(t: Token, now: courier_wire.Now) -> bool {
-    let .Some(made) = t.made else { return false }
+    let after: u64 = if t.life_s < 600 { t.life_s / 2 } else { t.life_s - 300 }
+    token_age(t, now) >= std.num.max(after, 1)
+}
+
+/// It is not valid any more.
+priv fn token_is_over(t: Token, now: courier_wire.Now) -> bool { token_age(t, now) >= t.life_s }
+
+/// In seconds, by the clock that says more. 0 for a token that was not used yet.
+priv fn token_age(t: Token, now: courier_wire.Now) -> u64 {
+    let .Some(made) = t.made else { return 0 }
     let steady: u64 = if now.ns > made.ns { (now.ns - made.ns) / 1_000_000_000 } else { 0 }
     let by_wall: u64 = if now.wall_s > made.wall_s { now.wall_s - made.wall_s } else { 0 }
-    let after: u64 = if t.life_s < 600 { t.life_s / 2 } else { t.life_s - 300 }
-    std.num.max(steady, by_wall) >= std.num.max(after, 1)
+    std.num.max(steady, by_wall)
 }
 
 priv fn fcm_doubt(why: courier_wire.Doubt) -> courier.fcm.Doubt {
