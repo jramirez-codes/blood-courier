@@ -31,6 +31,8 @@ priv struct Setup {
     good_logins: u64 = 0
     login_close_after: Vec<u64> = []
     expires_in: u64 = 3599
+    /// The login server closes each connection at once. Then the report only has their number.
+    login_closes: bool = false
     /// Nobody listens where the login should be.
     login_down: bool = false
     /// The client is opened with this access token, without a service account.
@@ -122,8 +124,9 @@ priv fn serve_messages(listener: std.os.Fd, plan: courier_fake.Plan, move rules:
     courier_fake.serve(listener, plan, Messages { rules, refuses }, stop)
 }
 
-priv fn serve_logins(listener: std.os.Fd, plan: courier_fake.Plan, move answer: Option<courier_fake.Act>, good: u64,
+priv fn serve_logins(listener: std.os.Fd, plan: courier_fake.Plan, closes: bool, move answer: Option<courier_fake.Act>, good: u64,
     expires_in: u64, stop: std.sync.Atomic<u64>) -> courier_fake.Saw needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    if closes { return courier_fake.Saw { conns: courier_fake.serve_closing(listener, stop) } }
     courier_fake.serve(listener, plan, Logins { answer, good, expires_in }, stop)
 }
 
@@ -183,7 +186,7 @@ priv fn talk_with(setup: Setup, timing: Timing, rounds: Vec<Round>, move roots: 
     let login_plan = courier_fake.Plan { close_after: setup.login_close_after.clone(), secure: setup.secure }
     scope {
         let fcm_server = fork { serve_messages(fcm_listener, fcm_plan, setup.rules.clone(), setup.refuses, stop) }
-        let login_server = fork { serve_logins(login_listener, login_plan, setup.login.clone(), setup.good_logins, setup.expires_in, stop) }
+        let login_server = fork { serve_logins(login_listener, login_plan, setup.login_closes, setup.login.clone(), setup.good_logins, setup.expires_in, stop) }
         let sent: Option<Vec<Vec<courier.fcm.Delivery>>> = try { send_rounds(setup, port, login_port, timing, rounds, move roots)? }
         stop.store(1, .SeqCst)
         let fcm = std.tasks.Task.join_ok(move fcm_server)

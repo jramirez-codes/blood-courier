@@ -241,6 +241,18 @@ test "a login server that closes or stays silent" {
     }
 }
 
+test "a login that the server never takes is not about the time" {
+    provide { courier_fake.Local, tls.Unaudited, courier_awslc.Sys, courier_awslc.Live } {
+        for setup in [Setup { login_closes: true }, Setup { login: .Some(.Refuse) }] {
+            let r = talk(setup, 3)?
+            assert r.login.conns > 0 && r.fcm.conns == 0
+            let got = outcomes(r, 0)
+            assert got.len() == 3
+            for o in got { assert o is .NotLoggedIn { why: .NoConnection { .. } } }
+        }
+    }
+}
+
 test "a login server that is not there" {
     provide { courier_fake.Local, tls.Unaudited, courier_awslc.Sys, courier_awslc.Live } {
         let down = talk(Setup { login_down: true }, 3)?

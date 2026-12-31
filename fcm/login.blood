@@ -83,5 +83,8 @@ priv fn log_in(signer: Signer, url: http.Url, policy: http.H2Policy, times: cour
     line.run(mut work, [0], end_ns)
     courier_wire.Line.close(move line)
     if work.got is .Some(token) { return token.clone() }
-    fail work.failed.clone() ?? courier.fcm.LoginError.NotInTime
+    if work.failed is .Some(why) { fail why.clone() }
+    if std.sys.Clock.now() >= end_ns { fail courier.fcm.LoginError.NotInTime }
+    // The connection gave up before that: the server never took the login, however often it was tried.
+    fail courier.fcm.LoginError.NoConnection { detail: "the server closed each connection, or refused the request, before it took the login" }
 }

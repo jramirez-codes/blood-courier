@@ -241,6 +241,17 @@ pub fn serve<S: Script>(listener: std.os.Fd, plan: Plan, move script: S, stop: s
     saw
 }
 
+/// Closes each connection at once, without a word. Returns how many came.
+pub fn serve_closing(listener: std.os.Fd, stop: std.sync.Atomic<u64>) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let until = std.sys.Clock.now() + 20_000_000_000
+    let conns: u64 = 0
+    while next_connection(listener, stop, until) is .Some(fd) {
+        conns += 1
+        std.sys.Net.close_quiet(move fd)
+    }
+    conns
+}
+
 /// For broken servers: takes connections, writes `greeting` to each and `bytes` a moment later, and reads until the client
 /// leaves. The first `mute` connections get only the greeting. Returns what each connection sent, in order.
 pub fn serve_raw(listener: std.os.Fd, greeting: Vec<u8>, bytes: Vec<u8>, mute: u64, stop: std.sync.Atomic<u64>) -> Vec<Vec<u8>>

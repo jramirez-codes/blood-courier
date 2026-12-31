@@ -183,7 +183,7 @@ pub enum LoginError {
     Refused { status: u16, error: str }
     /// Google answered with 429 or 5xx: try again later, after `after_s` seconds if it said so.
     TryLater { status: u16, after_s: Option<u64> }
-    /// There was no connection to Google. `detail` says what failed.
+    /// There was no connection to Google, or none on which it took the login. `detail` says what failed.
     NoConnection { detail: str }
     /// Google did not answer the login.
     NoAnswer { why: Doubt }
@@ -207,7 +207,7 @@ pub fn LoginError.text(why: LoginError) -> str {
             .Some(seconds) => "Google can't take the login now (status $status): try again in $seconds seconds.",
             .None => "Google can't take the login now (status $status): try again later, waiting longer each time.",
         },
-        .NoConnection { detail } => "There was no connection to Google ($detail): check the network and try again.",
+        .NoConnection { detail } => "There was no working connection to Google ($detail): check the network and try again.",
         .NoAnswer { .. } => "Google did not answer the login: try again later.",
         .BrokenAnswer => "Google's answer holds no access token that can be used: try again, and check for a proxy in between.",
         .NotInTime => "The time was up before the login was sent: try again with a longer time limit.",
