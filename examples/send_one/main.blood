@@ -111,13 +111,22 @@ priv fn describe(outcome: courier.apns.Outcome) -> str {
             "not delivered: the app is gone, or its token was replaced. Delete the token, unless the device registered it again$since"
         }
         .TryLater { why, after_s } => {
-            let wait = if after_s is .Some(s) { "in $s seconds or later" } else { "later" }
+            let server_error = why is .Answered { status, .. } && status >= 500
+            let wait = if after_s is .Some(s) {
+                "in $s seconds or later"
+            } else if server_error {
+                "in 15 minutes or later"
+            } else {
+                "later"
+            }
+            // Apple doesn't say that a notification it answered with a 5xx was not delivered.
+            let result = if server_error { "probably not delivered, but that is not certain" } else { "not delivered" }
             let cause = match why {
                 .Answered { status, reason } => "Apple answered $status $reason",
                 .NoConnection { detail } => "no connection: $detail",
                 .NotSent => "it was not sent in time",
             }
-            "not delivered ($cause). Try again $wait"
+            "$result ($cause). Try again $wait"
         }
         .Refused { status, reason } => "refused: $status $reason. ${advice(reason)}",
         .NotAToken => "not sent: APNS_DEVICE is not a device token (64 to 200 hexadecimal digits)",

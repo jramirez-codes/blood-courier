@@ -41,12 +41,14 @@ pub enum Reason {
     Unreadable
 }
 
-/// Why it is worth trying again later. In each case the notification was not delivered.
+/// Why it is worth trying again later.
 @derive(Eq, Show)
 pub enum Later {
     /// Apple answered with 429 or 5xx, or with the reason `IdleTimeout`: it closed a connection that was idle too long.
+    /// After a 5xx, an error in Apple's server, delivery is not expected, but Apple doesn't rule it out: sending again could show the
+    /// notification twice. Apple's advice for a 5xx is to wait 15 minutes, and longer each time.
     Answered { status: u16, reason: Reason }
-    /// There was no connection. `detail` says what failed.
+    /// There was no connection, so it was not sent. `detail` says what failed.
     NoConnection { detail: str }
     /// The time was up, or the connection kept closing, before it was sent.
     NotSent
@@ -73,7 +75,8 @@ pub enum Outcome {
     /// The app is gone from the device, or the token was replaced: delete the token, unless the device registered it again after
     /// `since_ms` (milliseconds since 1970, from Apple).
     DeviceGone { since_ms: Option<u64> }
-    /// It was not delivered, and trying again later can work: after `after_s` seconds, if Apple said so.
+    /// Trying again later can work: after `after_s` seconds, if Apple said so. It was not delivered, except that this is not certain
+    /// after a 5xx: see `Later.Answered`.
     TryLater { why: Later, after_s: Option<u64> }
     /// Apple refused it, and will refuse it again.
     Refused { status: u16, reason: Reason }
