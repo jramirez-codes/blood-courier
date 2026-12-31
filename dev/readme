@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Compiles every program in README.md (a blood block with a `pub fn main`), each as a package of its own beside copies of
+# `courier` and `apns`. bash 3.2 and BSD tools.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=build/readme
+rm -rf "$work"
+mkdir -p "$work"
+
+# Writes the blocks that have a `pub fn main` to $work/1.blood, $work/2.blood, ...
+awk -v dir="$work" '
+    /^```blood[ \t\r]*$/ { inside = 1; block = ""; main = 0; next }
+    inside && /^```[ \t\r]*$/ {
+        inside = 0
+        if (main) { n++; file = dir "/" n ".blood"; printf "%s", block > file; close(file) }
+        next
+    }
+    inside { block = block $0 "\n"; if ($0 ~ /^pub fn main[ \t]*\(/) main = 1 }
+' README.md
+
+[ -f "$work/1.blood" ] || { echo "dev/readme: README.md has no blood block with a pub fn main" >&2; exit 1; }
+
+count=0
+for block in "$work"/*.blood; do
+    count=$((count + 1))
+    project=${block%.blood}
+    mkdir -p "$project/app"
+    cp -R courier apns "$project"
+    cp package.lock "$project"
+    sed 's/^\( *members:\).*/\1 ["courier", "apns", "app"]/' workspace.blood >"$project/workspace.blood"
+    # The package is named after the first segment of the block's namespace.
+    name=$(sed -n 's/^namespace \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$block" | sed -n 1p)
+    [ -n "$name" ] || { echo "dev/readme: a program in README.md has no namespace" >&2; exit 1; }
+    sed -e "s/name: \"send_one\"/name: \"$name\"/" -e "s/entry: \"send_one\.main\"/entry: \"$name.main\"/" \
+        examples/send_one/package.blood >"$project/app/package.blood"
+    mv "$block" "$project/app/main.blood"
+done
+
+dev/blood --sh "set -e
+    for project in $work/*/; do
+        echo \"README program \$project\"
+        (cd \"\$project\" && blood pkg fetch && blood check)
+    done"
+echo "dev/readme: $count programs compile"
