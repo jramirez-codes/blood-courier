@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Compiles every program in README.md (a blood block with a `pub fn main`), each as a package of its own beside copies of
-# the packages of the library. bash 3.2 and BSD tools.
+# Compiles every program in README.md and docs/reference.md (a blood block with a `pub fn main`),
+# each as a package of its own beside copies of the packages of the library. bash 3.2 and BSD tools.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=build/readme
@@ -16,7 +16,7 @@ awk -v dir="$work" '
         next
     }
     inside { block = block $0 "\n"; if ($0 ~ /^pub fn main[ \t]*\(/) main = 1 }
-' README.md
+' README.md docs/reference.md
 
 [ -f "$work/1.blood" ] || { echo "dev/readme: README.md has no blood block with a pub fn main" >&2; exit 1; }
 
