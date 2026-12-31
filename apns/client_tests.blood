@@ -296,7 +296,10 @@ test "no answer for one device: the others are sent, and the client still works"
     provide { tls.Disabled } {
         provide { Local } {
             let rounds: Vec<Round> = [Round { devices: devices(3) }, Round { devices: [device(3)] }]
-            let report = talk(Plan { rules: [rule(1, .Silent)] }, Timing { answer_ms: 200 }, rounds, tls.TrustStore.new())?
+            // The total timeout is far away, so that only the answer timeout can end the wait.
+            let timing = Timing { answer_ms: 200, total_ms: 10_000 }
+            let report = talk(Plan { rules: [rule(1, .Silent)] }, timing, rounds, tls.TrustStore.new())?
+            assert report.ms >= 200 && report.ms < 2000
             assert outcomes(report.results[0]) == [.Sent, .Unconfirmed { why: .Timeout }, .Sent]
             assert all_sent(report.results[1])
             assert requests(report.saw, device(1)) == 1
