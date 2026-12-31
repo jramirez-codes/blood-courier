@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Checks with openssl the provider token that courier_apns makes: dev/check-token
+# The keys are made here for the check and removed afterwards. Neither a key nor a token is printed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kid=ABC123DEFG
+team=TEAM098765
+mkdir -p "$root/build"
+dir=$(mktemp -d "$root/build/check-token.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+fail() {
+    echo "check-token: $*" >&2
+    exit 1
+}
+
+# base64url without padding, to bytes.
+decode() {
+    local s=$1
+    while [ $((${#s} % 4)) -ne 0 ]; do s="$s="; done
+    printf %s "$s" | tr '_-' '/+' | openssl base64 -d -A
+}
+
+verify() {
+    printf %s "$1" | openssl dgst -sha256 -verify "$dir/pub.pem" -signature "$dir/sig.der" >/dev/null 2>&1
+}
+
+# Five keys, so that r and s with a leading zero or a high bit have a chance to occur.
+for run in 1 2 3 4 5; do
+    openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$dir/key.p8" || fail "openssl made no key"
+    openssl pkey -in "$dir/key.p8" -pubout -out "$dir/pub.pem" || fail "openssl made no public key"
+    rm -f "$dir/token"
+    "$root/dev/blood" run courier_es256.main -- "$dir/key.p8" "$dir/token" "$kid" "$team" || fail "the program failed (key $run)"
+    [ -s "$dir/token" ] || fail "the program wrote no token (key $run)"
+    token=$(cat "$dir/token")
+
+    dots=${token//[!.]/}
+    [ "$dots" = .. ] || fail "the token doesn't have three parts"
+    header=${token%%.*}
+    signature=${token##*.}
+    input=${token%.*}
+    claims=${input#*.}
+
+    [ "$(decode "$header")" = "{\"alg\":\"ES256\",\"kid\":\"$kid\"}" ] || fail "wrong header"
+    pattern="^\\{\"iss\":\"$team\",\"iat\":([0-9]+)\\}\$"
+    [[ "$(decode "$claims")" =~ $pattern ]] || fail "wrong claims"
+    age=$(($(date +%s) - ${BASH_REMATCH[1]}))
+    [ "$age" -ge -60 ] && [ "$age" -le 60 ] || fail "iat is not within 60 seconds of now"
+
+    hex=$(decode "$signature" | od -An -tx1 | tr -d ' \n')
+    [ ${#hex} -eq 128 ] || fail "the signature is not 64 bytes"
+    printf 'asn1=SEQUENCE:sig\n[sig]\nr=INTEGER:0x%s\ns=INTEGER:0x%s\n' "${hex:0:64}" "${hex:64}" >"$dir/sig.conf"
+    openssl asn1parse -genconf "$dir/sig.conf" -out "$dir/sig.der" >/dev/null || fail "openssl made no DER signature"
+
+    verify "$input" || fail "openssl refuses the token (key $run)"
+
+    other=A
+    [ "${claims:0:1}" != A ] || other=B
+    if verify "$header.$other${claims:1}"; then fail "openssl accepts changed claims (key $run)"; fi
+done
+echo "ok: openssl accepts the token"
