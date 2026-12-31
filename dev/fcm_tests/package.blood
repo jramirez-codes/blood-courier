@@ -1,0 +1,13 @@
+Package {
+    name: "courier_fcm_tests"
+    version: "0.1.0"
+    // Only holds the tests of courier_fcm that sign for real, so that courier_fcm itself never depends on native code.
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "courier" }
+        Dep { name: "courier_awslc", allow_ffi: true }
+        Dep { name: "courier_fcm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

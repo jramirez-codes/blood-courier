@@ -24,10 +24,50 @@ pub linear struct Signer {
 }
 
 /// Takes the key from the service account and checks that it is an RSA key.
-pub fn Signer.open(move account: courier.fcm.ServiceAccount) -> Signer fails { SetupError } { fail SetupError.Key }
+pub fn Signer.open(move account: courier.fcm.ServiceAccount) -> Signer fails { SetupError } {
+    let client_email = account.client_email.clone()
+    let key_id = account.key_id.clone()
+    let pem = courier.fcm.ServiceAccount.into_key(move account)
+    let .Some((n, e)) = public_part(pem) else {
+        std.crypto.Wipe.wipe_in_place(mut pem)
+        fail SetupError.Key
+    }
+    Signer { key: std.crypto.Secret.new(move pem), client_email, key_id, n, e }
+}
 
 /// The body of a login request at `issued_at`, in seconds since 1970. It is secret. The signature is checked before it is used.
-pub fn Signer.login(s: Signer, issued_at: u64) -> str needs { courier.fcm.Rs256 } fails { courier.fcm.LoginError } { fail courier.fcm.LoginError.CantSign }
+pub fn Signer.login(s: Signer, issued_at: u64) -> str needs { courier.fcm.Rs256 } fails { courier.fcm.LoginError } {
+    let input = courier.fcm.login_input(s.client_email, s.key_id, issued_at)
+    let signature = courier.fcm.Rs256.sign(std.crypto.Secret.expose_bytes(s.key), std.bytes.of_str(input)) catch {
+        courier.fcm.CantSign {} => fail courier.fcm.LoginError.CantSign
+    }
+    // A wrong RSA signature can give the private key away, and a signing layer is anybody's code.
+    let digest = std.crypto.sha256(std.bytes.of_str(input))
+    tls.rsa_pkcs1_verify(s.n, s.e, .Sha256, digest, signature) catch { tls.BadSignature {} => fail courier.fcm.LoginError.WrongSignature }
+    courier.fcm.login_body(input, signature)
+}
+
+/// The modulus and exponent of an RSA private key in PEM that can be used, or nothing.
+priv fn public_part(pem: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let .Some(key) = (try tls.ServerKey.from_pem(pem)).ok() else { return .None }
+    let found: Option<(Vec<u8>, Vec<u8>)> = .None
+    if tls.ServerKey.kind(key) is .Rsa { found = read_public(tls.ServerKey.expose_secret(key)) }
+    tls.ServerKey.wipe(move key)
+    let .Some((n, e)) = found else { return .None }
+    if !tls.rsa_key_ok(n, e) { return .None }
+    .Some((n, e))
+}
+
+/// Copies n and e from the start of `ServerKey.expose_secret`: the length of n in 2 bytes, n, then e in 8 bytes.
+priv fn read_public(raw: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if raw.len() < 10 { return .None }
+    let size = raw[0].to_u64() * 256 + raw[1].to_u64()
+    if size > raw.len() - 10 { return .None }
+    let e = raw[2 + size..10 + size]
+    let zeros: u64 = 0
+    while zeros < e.len() && e[zeros] == 0 { zeros += 1 }
+    .Some((raw[2..2 + size].to_vec(), e[zeros..].to_vec()))
+}
 
 pub fn Signer.close(move s: Signer) {
     let Signer { key, .. } = move s

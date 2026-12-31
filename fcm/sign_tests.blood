@@ -1,0 +1,161 @@
+namespace courier_fcm
+
+// Every key below was made with openssl for these tests only. They protect nothing.
+priv const KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDo2d/0i6B/F/Mi
+    XvBcksyVYUhPro+PlOWHMKUbJ8ucanmdH7NPrW8uZNIRhqb/biP21UWGzNOK3l1y
+    SdM2bLDkQHghZ14iN5+94Qdr2KXbvKcRiOvXjfqelAeRCYbHkGpsWAOqc8NtE6VE
+    etVasEZQiSgJ0vRHXgp3C26z7Q43e8a0J48KPv9WYyN2NuuyAef7OcSmUPNFbTSJ
+    6AJZcG3QA5UvUvCuvTsYV0EtgNTNrLOUNwdsB3SqOjJ3X60HmsBtYogWwVIzQm0H
+    VL1J9gWhw+Ir077ujru9gAv26SQE+VBsiqa8xp2cS2bSbpaAI4CMR7AaKs0z9pLB
+    hnTfsz4xAgMBAAECggEACHRMrNja+XJZqhBPYtUTp4LSOM5qOPjbgpaSEBPYUTQO
+    eVV60bRG2qTfebJtYs3RcXdZ4GSUc7DSLMGgcRPuMkNi+TeDE/P4EVFXzyMdFobZ
+    fAoAIiHuDQ7r3Wi+o4VLT+a8L1anrFCvyfY5w+KtkuP/96dYpjS0ZZEdMlwzjXEX
+    0IlTh4MStzC23kJHYnd1thM0zekY2DueKBqYnKZBiVrEv+5DBQxynCZfdC7OukxA
+    OW8Uvq8xfGchuGqkg3GqTeqTWv6yMByx69CiMtiaQDsTlVdbRkxfOmpcrq277ce3
+    SSfUYdwJHfaE7uZPyJGrl4Noq2qvI8gEz1DeNMuWfwKBgQD5g2HzRgrv1frofOJe
+    HGB+JPee2MFbnqP9Vpgw+wns+oDc9SSZ0R7Z/HlC0Bx8FrzhQ8s2h14eyJPiSUUr
+    MK05/4W+L4l9KeIJbDZPRyUXYpRkTuk76nG5VpvUROeud1CMla3V4t3GMx2dnAQt
+    F1078MwSkIxWVT3SkD9C5JM5rwKBgQDu55k46aHTw2MBlHPz3zxfExtgQ2C2HdVi
+    etQ7h4MnojaXci2Xb/4PR4x8gMJwllc1fPuH+bN75xHwejwwY07PQX8NZ9THqbET
+    IXzH5qZshDhjMMkYDy3KNhd4ufnc40glYSbG4RKkF7jMO9KI8dfy0pEPHOthyXTa
+    uuovYZ9eHwKBgQCCjpCOLrRCUoD7bX01KTwERWucHmbufc/pG4p+9px294y+ETeZ
+    lKbEASuiHisJcwxaApMucR56lRFsclJTCyFZG67rmQwkBepUa97vFJb/6YEkC3ZW
+    95GSHRNkurlPvPbU2O0g4ZiRwOVaNuyoe3U5jAH8JM6JzgiPSRMQ+XFf2QKBgDak
+    xokb9yXGlQixeewX7WkZp7NW9fHx1PLXgV+0WS1hjvcI6KCwvv2jseBwWwkBeiUD
+    10x8sq7uZU4Jx2aR8F67bmIUk7iveY8Uo8PdX8eGXpdhez2Di0erI6c7cokxezkB
+    hasLpAXgXyZnsHoeRvSFcSRxyuzs9UtqYVJBFAClAoGAVwc6x9dRxhMEGYHABS0p
+    utHmZbJpY2ub2i2ndpHfD6f83VIDlvWhNNrwygrn8/wP/cB/XFZ6XetLcY3mvVVe
+    0cDyN33G+7ybs+XUGQ8/8uERUb9bHH0kzAo3dTCJEWC8gRBdYy9MR51bzs+zA9GG
+    tANDbRNEATlQuIneOuYSypo=
+    -----END PRIVATE KEY-----
+    """
+priv const SMALL_KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBALRSHzmAKQNEh2rk
+    Hx00d/BWHhvDwBULURRmrHBl7Cdf4LRLgGea6IWxztagjVpaAA1YP/V+Bcex5YDF
+    o8w+MgLBbo7qRkUsMy2rcR+bUlojSdQ0OWjveMxq/0AnofOE0pkwm8WoeuT6gTKl
+    Vs/cFa4sxl1qzuZKOpfr+gVDirRhAgMBAAECgYEAjJ1loA9i7Btqhl5yLPIXfaGK
+    RRh3F3IFviT634N7jpDjx3UBIsnX/TnVE+WLlSON2towth2aIEmHsM1ul/0APXps
+    wKxY3RT8OYNKcuU/toRV/T4cUOO+g7W/408NYuO81sWTCzUYDCovouucuQb//WTl
+    8h5qs34He2ek3iGuEAECQQDg48u6zaAhLKRfdf5oxplbo8x1TV0J7bZdLddXvvPq
+    QvbsLb58fqZ2btBB1z722mGwN8YxwXTp8s0ARb0qphBBAkEAzUP3i8sHX9WvI4HB
+    g2a8e1NuQ3Ukptx34dv7yYWEYcSmDVwPpY1f1f5DCOx+JwRvovsYRyoQ3YFmuJvr
+    A3ucIQJAMt1zC/pMOJSnTOwcMciRkTeYHAP2gjNg5uxiY3dOJfMldD/YcMIYlnrz
+    4aB0nlLAe6Hx0vkln3CKS4B6i7XpwQJADQUbpZ1aOWT3d/waBzi0CeqP2u2KRp9D
+    Z2spvG2gqQbtNXm6cFjYVF2NaPp/QgBRCHh+4Ly1VyeHGXyiWpUzoQJBAMvn+8iu
+    pJMh8EGL4iDDpUiO5nlfLznodIyIy6UhH9f/uvLANfRtDIdr9wOaFG9Uod9eLZb8
+    cptm8R/xs2RheN0=
+    -----END PRIVATE KEY-----
+    """
+priv const EC_KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSIeAPM4uMFPEKan5
+    kXH8eKm9WOpn53uEJfAJHGaaYayhRANCAAS+J0Vud1jYU8Gzot5HSD6pfNhW6m8f
+    cPUyKqIZ9KE94eQOjTZN+TNW16jikQcaUE5K5MJKNQEOa2ZWTl67qWXV
+    -----END PRIVATE KEY-----
+    """
+priv const ED25519_KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MC4CAQAwBQYDK2VwBCIEIKA9HX6yzuJHLQ5EkI9xzpd7ESUNEEgJXUCL0y3VicqF
+    -----END PRIVATE KEY-----
+    """
+priv const ENCRYPTED_KEY: str = """
+    -----BEGIN ENCRYPTED PRIVATE KEY-----
+    MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQP4Tmeoozo3nzRg+B
+    6XeCXgICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEBj9q5hHTYUAxPyT
+    FgOTYxYEggTQStF5kddtb85pL9Y//GZJ+4VvRyf5nA/OSXBwuOretp6SdyY1XLQr
+    b11bFem2iQ37gkKRuRLwBBxqxktmE7pW2jThrRm8gi/HDvVMI8+pcBGZ1kuJ6z4A
+    bvdYf0djNPOhSFtviDUrvi7C8w3SdYpuZrElve0aKmhhrio2bmUEoTfYxOghWWcA
+    pCRgnqYUY43HXuO+X0TD+QGKUfTUH5cBjKKIZAuMrwAff5ud32Ztwt62zs4rEzga
+    1pBIGt9h4iMomEUu4iF+d/c9kX5m4q+aG58xI63Skiu5AO7S7ceVkRGTwqZiCQlq
+    9dHUn6MIXV+zHzQY73T6AWeaxk2PnZS+FBb7wJmxLjQThhS1KbTbl63/mIHIDbO+
+    je2n1ALegqaaGve9Yx1rYp1pHX6DYcDaM+KzHKuKn5+nsj5YMxDY1jZMKYQzlqL9
+    irBTRbhFHoz4BdpYUEJSVNh7GpGsDxx6OwEgr1Fh3hqPJOQHnnF1z5e3yzTc6CJd
+    Y0BfFCm9hXn4cwTgqRXsEzk5mkaeTsjLmBNJqIA+phmjfOcgUAJ2NXdAANB5gQu7
+    AxUZREjj8PROwqnpnGoqxdods/iE0zuamHTAbT4avhzQ9jG1u/GkDvuEbxeiYKLK
+    VudY/HWO9l6BU7JftfL9y1Q7oxe14pBkopYejTczBBn71bXxeUUYSCNXY8CFnxSn
+    eUPSE1qJGDh6jylpJQFa/RG78C4nFM06p5Nz+P9LoIStgsdrM8EXJ2Js7RRw7LDx
+    rBpSZiyA4CecymPsuF7JJqC9Q2raqpDwvaCSS3bOj6/GVwge8Zbj+I0flwX4JSGn
+    fg8zxvZZj1KlJmPSXp88Q3xdtHbWK+V/c7fZyFLuj5kuKIUMvUBYwpUV/7GXWCI2
+    vcBpFoTtTHdzWasyROr4bKH6oA5NQWC0lhWMmiUOnj+eEiLXFrPFj27kA3/PoLvc
+    r3WUWtyNJkQG9qjiLzGHew2lBAd15t42QDJyxtjSGZxnZWO0KNmLVNXQs1WsJWgK
+    iRiYnukTFkB6f2v0WjwLwHz1VSlPDPToUo0eZocjEdXWKumWKelDHjEfXVXdPU6k
+    CZXA4ArnAzURJb3iA76aWgJ/CjNPZpyNs50YP81QuMmToJEFQto8MmlLYjADA4jc
+    v02BEI01QE2+VVLmPBRPWS0I2h1OPfLll4E05jzDVujVlGOmw0vQzuIClaIJARUY
+    3e0mSCDERyKaf9Fe9TB3uPFXJbjeuOxIOv0P6fVJRHDhGQlbCUjeQfwktPVlyiOs
+    v1xhI1Iv8xpkuR1n849KCzOWmuBD3vJAui5Tz00eRmbQvchNnYCh0ZzWhwBu8dHj
+    Q7OI6Rh7WbGtJ8XvsW5Fx8W/fUlCRjJTP2Mn1B2Vjxq5AJVv8gC+uLwghvLkU3Fu
+    GL4FBQMbwF64LCGkQnfnyizf5Gmf/f6HBcTripESKIGGO6tPapAaSTaKG4IRPjLu
+    a3w81F2bf4ALEHfBMEuU838NjptXTEL5ddI5ag0sbZ21XoX6Ys/wdzCO/28Rz/6O
+    I5hMTtpLdEDKEvB6ArztKpu1Pma+o2bBGFROyYVJb/QYp9K2OfHRv7YzHbcW1iuM
+    384RHPI0/RTixqG+nt/BjaNEcxFiD3LX3VFE7avQzfAYOc+V5gUZmHA=
+    -----END ENCRYPTED PRIVATE KEY-----
+    """
+
+priv const EMAIL: str = "push@my-project-1.iam.gserviceaccount.com"
+priv const NOW: u64 = 1_700_000_000
+
+/// A signing layer that answers with zeros, of the right length.
+priv layer Zeros: courier.fcm.Rs256 {
+    fn sign(key: [u8], text: [u8]) -> Vec<u8> fails { courier.fcm.CantSign } { Vec.filled(256, 0) }
+}
+
+priv fn account(pem: str) -> courier.fcm.ServiceAccount fails { courier.fcm.BadAccount } {
+    let key = pem.replace("\n", "\\n")
+    let json = "{\"type\":\"service_account\",\"project_id\":\"my-project-1\",\"private_key_id\":\"0123abc\",\"private_key\":\"$key\",\"client_email\":\"$EMAIL\"}"
+    courier.fcm.ServiceAccount.from_json(std.bytes.of_str(json))?
+}
+
+priv fn refusal(pem: str) -> Option<SetupError> fails { courier.fcm.BadAccount } {
+    let parsed = account(pem)?
+    let signer = Signer.open(move parsed) catch { e => return .Some(e) }
+    Signer.close(move signer)
+    .None
+}
+
+/// Why `Signer.login` with `KEY` failed, or nothing.
+priv fn login_failure() -> Option<courier.fcm.LoginError> needs { courier.fcm.Rs256 } fails { courier.fcm.BadAccount, SetupError } {
+    let signer = Signer.open(account(KEY)?)?
+    defer Signer.close(move signer)
+    let _ = Signer.login(signer, NOW) catch { e => return .Some(e) }
+    .None
+}
+
+test "a signature of zeros is not used" {
+    provide { Zeros } {
+        assert login_failure()? == .Some(courier.fcm.LoginError.WrongSignature)
+    }
+}
+
+test "a layer that can't sign" {
+    provide { courier.fcm.Rs256.None } {
+        assert login_failure()? == .Some(courier.fcm.LoginError.CantSign)
+    }
+}
+
+test "an RSA key of 2048 bits is taken" {
+    assert refusal(KEY)? == .None
+}
+
+test "other kinds of key and keys that are too small are refused" {
+    assert refusal(EC_KEY)? == .Some(SetupError.Key)
+    assert refusal(ED25519_KEY)? == .Some(SetupError.Key)
+    assert refusal(SMALL_KEY)? == .Some(SetupError.Key)
+}
+
+test "text that is no key is refused" {
+    assert refusal("-----BEGIN PRIVATE KEY-----\nnot a key!\n-----END PRIVATE KEY-----")? == .Some(SetupError.Key)
+    assert refusal("-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----")? == .Some(SetupError.Key)
+}
+
+test "a key with a password is refused" {
+    // Under its own label, the account file is already refused: it isn't the label of a key that can be read.
+    let why = try account(ENCRYPTED_KEY)
+    assert why.err() == .Some(courier.fcm.BadAccount.PrivateKey)
+    // The same bytes under the label of a plain key, and with the markers after it so that the file is taken.
+    let relabelled = ENCRYPTED_KEY.replace("ENCRYPTED PRIVATE", "PRIVATE")
+    assert refusal(relabelled)? == .Some(SetupError.Key)
+    assert refusal("$ENCRYPTED_KEY\n-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----")? == .Some(SetupError.Key)
+}
