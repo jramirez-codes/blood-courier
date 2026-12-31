@@ -1,0 +1,216 @@
+namespace courier_apns
+
+// Every key here was made for these tests, and nothing else uses it.
+const KEY: [u8; 32] = [7; 32]
+const KID: str = "ABC123DEFG"
+const TEAM: str = "TEAM098765"
+
+// Keys of the wrong kinds, made with openssl for these tests. The password of the encrypted one is "made-for-tests".
+const RSA_KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MIIEuwIBADANBgkqhkiG9w0BAQEFAASCBKUwggShAgEAAoIBAQDR7UYzOdtA8Yjg
+    rPrNIyvvIZuLaxgGVwUGIo0A/QtqRMSSu63+GCJne9C1WAOrOc2nGQFUvsTTAXMu
+    5UTFGhuOHIXJ9NNz6aXBCAbVCemyeCvy8ETudKIIFWMixmpeqoi/OtcQSzDMFn7P
+    EzIt/lf8Fn6qBHS1Wltg3iojP4VAuYCky61xe5kBQXX6fzPuZiWkvCZT9l1xDuhm
+    sr0n1anwUtUAGxhllUYO77hba0Z9yKE7Z+spLfbZLylQJHYW6agDl3kyBgSkHcAa
+    pA5NlBdy5xo9y6nAqm+R42mw2H9X2rjDFE/OGh0RzGM0BO3m2GH0h/q/z/DTsgIB
+    KPIdkmz5AgMBAAECgf97hqpPT6bJ0DpB+qPvH/TdyLcMksYln47qlFvkTldiG3iQ
+    GAptj2J2V4ibnpltoLlbdn7ZHxLAiK83RYbVdGPQtJRakFlOcPwtWdoArJSXTEnl
+    eFHCG19ZVB/6eg250VgmEg7eckO9Yg2DaHoJMtKhUdQofi+garyhg25yz0pLiq4s
+    bbfE6QfpiIvu1BmhTBduwc3FT5/a6q19FUOl0vp8Ue8gp1suXtiJVxVmvzJFIaI8
+    AauTH2dFnFaEXCEny0IpoFPFKlEnvv60t0UmvNySPFo6Qb9OQOB5YBHbXmxx1zmf
+    GLoN1qXBr1nJw9Q/79j2D1Rr+8hQiGxap+K+x40CgYEA+4stasxsltJ+jc62rRbm
+    YrrJjZJtDIFvlgPIFpruSjdc0yWzhCHxNvBjeIR/Ddr43Mag7IC/lmtfb61hBxhK
+    w/fd5RynfX0Qol4sNYhnJA/GVB7ALElaEiD39YzHICXfmBhx0Eb6f2oRDlZos7GB
+    qlN4AszDDoOoDW3mbNNBks0CgYEA1aVaR2guRLb76F6x9AGLqI9JGg3c3FZSFWpD
+    NHAlhN3jZxr5qcmm8KP3oOkB9XrWWds2eCuvs0Qy3E3hcZyz/ys395Ti41IvXmVk
+    S/2S5PvE/iua2e52JnveNWMA/JFQPECI4xDnANzvT+hRfUN5M5PQK5/P+JtQ+XDO
+    dSAFet0CgYBZurH+0OFDg97lEwITCIIyYdMYD02bEmkNqFetyKKMEuen4mEBF2KG
+    aIXzLcBs3tm7V5d8BglRzQeEPOLJtx6kfTzIR8pvdzeB0/oNNpUkRgRHaZi/s4LP
+    yLbq/sbhbuEtzjp7Q3aEEP/4j1ZWE1HfwlqjFQvXl5tQ/w0dcNaJWQKBgQCRrf6x
+    Uki6ckuzV17gk203svyV134SgInYMG1DBHWQ8/xsAejb7bT3wdbI0hmT2f7vppqt
+    tpxIEOjdb/2aCtBx3nZ7S/qqJxBFvb12U6Imocbhybn9gKzv8ObEYI37qtqbOyYc
+    LxpVbFGCm1d1otyyXshD9uVJEB9W96TQGNWjwQKBgDD1MZz9qr+03PArsCV0zXMF
+    knCsR5NjpmKteszPN8EUwxo+OkMXn0+bipgIsk4HmEGC2higbHXT/5ic2s3mgC3W
+    w0OpPjY4y8JWK7fGCEef/oGtz83+alf+fhOvypp4KNF7mtZ52XMECeRERXPZeIBP
+    Bz77mgNqAhmsaVCfJTHJ
+    -----END PRIVATE KEY-----
+    """
+const P384_KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDCJB9ySvjPveMw8GFqt
+    v7gsqpDeNoN54Brw8r1yikOs2D60Ut+ih/NqSotqrKrOEXShZANiAASASbcT+zx0
+    3HDSquZF3zHtPcJBu4RX0H5N6T4MeCUBGLQxKyUN2u42LnmWTrErqkJyxO0/hldo
+    bIP4Drg9wvlW9d2InQmZbE7KyZOFGYMt8Hsm7iLcFigyfWck+MAhxtk=
+    -----END PRIVATE KEY-----
+    """
+const ED25519_KEY: str = """
+    -----BEGIN PRIVATE KEY-----
+    MC4CAQAwBQYDK2VwBCIEICYKLEDsu5zYPMsKLn8cYtO+5NZNUa5Lg5qF3wj/W3nx
+    -----END PRIVATE KEY-----
+    """
+const ENCRYPTED_KEY: str = """
+    -----BEGIN ENCRYPTED PRIVATE KEY-----
+    MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBDNm9X9ZSAIFsznrX3Z
+    fts0AgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQY8hG77nt8m8J1mT4
+    m59ytASBkMHTQebwPr//Wi2lhxWovid4PDzliv9KdEWi1VOoK/ucYiIjyhLixIyJ
+    MaGNqrU7aNXbEU9y8QrtGWyub9r1T0yn4DH00KJQEtsXdU6Kp36hn/4XEotrqtnk
+    beYA1az5kPUDtHxHxsmtkv92L6GmMiWVUIkVfpPE01uYdFuoh+Qp445a7jJKRUY2
+    JHl/BXregA==
+    -----END ENCRYPTED PRIVATE KEY-----
+    """
+
+/// Tokens are secrets: an assert on this shows none of them.
+priv fn same(a: str, b: str) -> bool { a == b }
+
+priv fn open_test() -> Signer fails { SetupError, tls.CertWriteError } {
+    let p8 = tls.p256_pkcs8_pem(KEY)?
+    Signer.open(p8, KID, TEAM)?
+}
+
+priv fn after(seconds: i64) needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.TestControl.advance(std.time.seconds(seconds))
+}
+
+priv fn der_integer(mut out: Vec<u8>, bytes: [u8]) {
+    let from: u64 = 0
+    while from + 1 < bytes.len() && bytes[from] == 0 { from += 1 }
+    let pad = bytes[from] >= 0x80
+    out.push(0x02)
+    out.push((bytes.len() - from + (if pad { 1 } else { 0 })).to_u8())
+    if pad { out.push(0) }
+    for i in from..bytes.len() { out.push(bytes[i]) }
+}
+
+/// Whether the token's signature is by `KEY`, and its claims say `iat`.
+priv fn verifies(token: str, iat: u64) -> bool fails { std.Malformed, courier.apns.BadToken } {
+    let parts = token.split(".")
+    if parts.len() != 3 { return false }
+    if !same("${parts[0]}.${parts[1]}", courier.apns.token_input(KID, TEAM, iat)?) { return false }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(parts[2]), .UrlNoPad)?
+    if raw.len() != 64 { return false }
+    let body: Vec<u8> = []
+    der_integer(mut body, raw[0..32])
+    der_integer(mut body, raw[32..64])
+    let der: Vec<u8> = [0x30, body.len().to_u8()]
+    for b in body { der.push(b) }
+    let point = std.bytes.Bytes.new()
+    tls.p256_public(KEY, mut point)
+    let digest: [u8; 32] = [0; 32]
+    tls.hash_into(.Sha256, std.bytes.of_str("${parts[0]}.${parts[1]}"), mut digest)
+    (try tls.ecdsa_verify(.P256, point.view_of(), digest, der)).is_ok()
+}
+
+test "a token made at time 0 is signed with the key" {
+    provide { std.sys.Clock.Test } {
+        let s = open_test()?
+        defer Signer.close(move s)
+        assert verifies(Signer.current(mut s), 0)?
+    }
+}
+
+test "the same token at 39 minutes, a new one at 40" {
+    provide { std.sys.Clock.Test } {
+        let s = open_test()?
+        defer Signer.close(move s)
+        let first = Signer.current(mut s)
+        after(39 * 60)
+        assert same(Signer.current(mut s), first)
+        after(60)
+        let second = Signer.current(mut s)
+        assert !same(second, first)
+        assert verifies(second, 2400)?
+    }
+}
+
+test "an expired token is replaced only after 20 minutes" {
+    provide { std.sys.Clock.Test } {
+        let s = open_test()?
+        defer Signer.close(move s)
+        let first = Signer.current(mut s)
+        after(19 * 60)
+        assert !Signer.renew_expired(mut s, first)
+        assert same(Signer.current(mut s), first)
+        after(60)
+        assert Signer.renew_expired(mut s, first)
+        let second = Signer.current(mut s)
+        assert !same(second, first)
+        // The refused one is no longer the current one.
+        assert Signer.renew_expired(mut s, first)
+        assert same(Signer.current(mut s), second)
+    }
+}
+
+test "renew_expired before any token makes one or says there is another" {
+    provide { std.sys.Clock.Test } {
+        let s = open_test()?
+        defer Signer.close(move s)
+        assert Signer.renew_expired(mut s, "")
+        assert verifies(Signer.current(mut s), 0)?
+    }
+}
+
+const START_S: u64 = 1_700_000_000
+const START_NS: i64 = 1_700_000_000_000_000_000
+
+test "the wall clock going back neither traps nor renews" {
+    provide { std.sim.SimClockStore, std.sim.SimClock } {
+        std.sim.ClockCtrl.set_wall_base(START_NS)
+        let s = open_test()?
+        defer Signer.close(move s)
+        let first = Signer.current(mut s)
+        assert verifies(first, START_S)?
+        std.sim.ClockCtrl.set_wall_skew(-3_600_000_000_000)
+        assert same(Signer.current(mut s), first)
+        assert !Signer.renew_expired(mut s, first)
+        // Back to before 1970.
+        std.sim.ClockCtrl.set_wall_skew(-1_800_000_000_000_000_000)
+        assert same(Signer.current(mut s), first)
+        // The clock that only moves forward still counts.
+        std.sim.ClockCtrl.advance(2_400_000_000_000)
+        let second = Signer.current(mut s)
+        assert !same(second, first)
+        assert verifies(second, 0)?
+    }
+}
+
+test "the wall clock alone jumping an hour ahead renews" {
+    provide { std.sim.SimClockStore, std.sim.SimClock } {
+        std.sim.ClockCtrl.set_wall_base(START_NS)
+        let s = open_test()?
+        defer Signer.close(move s)
+        let first = Signer.current(mut s)
+        std.sim.ClockCtrl.set_wall_skew(3_600_000_000_000)
+        let second = Signer.current(mut s)
+        assert !same(second, first)
+        assert verifies(second, START_S + 3600)?
+    }
+}
+
+priv fn refusal(p8: [u8], key_id: str, team_id: str) -> Option<SetupError> {
+    let s = Signer.open(p8, key_id, team_id) catch { e => return .Some(e) }
+    Signer.close(move s)
+    .None
+}
+
+test "every wrong key is a Key error" {
+    for pem in ["", "not a key", RSA_KEY, P384_KEY, ED25519_KEY, ENCRYPTED_KEY] {
+        assert refusal(std.bytes.of_str(pem), KID, TEAM) == .Some(.Key)
+    }
+}
+
+test "wrong ids are told apart, and checked before the key" {
+    let p8 = tls.p256_pkcs8_pem(KEY)?
+    assert refusal(p8, KID, TEAM) == .None
+    assert refusal(p8, "short", TEAM) == .Some(.KeyId)
+    assert refusal(p8, KID, "team098765") == .Some(.TeamId)
+    assert refusal(std.bytes.of_str(""), "short", TEAM) == .Some(.KeyId)
+}
+
+test "a SetupError shows nothing of the key" {
+    let shown: Vec<str> = []
+    for e in [SetupError.Key, SetupError.KeyId, SetupError.TeamId] { shown.push("${e}") }
+    assert shown[0] == "SetupError.Key"
+    assert shown[1] == "SetupError.KeyId"
+    assert shown[2] == "SetupError.TeamId"
+}
